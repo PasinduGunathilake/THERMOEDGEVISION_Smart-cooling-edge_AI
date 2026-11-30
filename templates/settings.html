@@ -154,70 +154,41 @@
                 </div>
             </div>
 
-            <!-- Section 2:Occupancy Rule Matrix (params.yaml) -->
-            <div class="glass-panel rounded-2xl p-5 border border-teal-500/20">
-                <div class="flex items-center gap-3 border-b border-teal-500/15 pb-3 mb-4">
-                    <div class="p-2 rounded-lg bg-slate-900 border border-slate-700 text-amber-400">
-                        <i data-lucide="shield-check" class="w-5 h-5"></i>
+            <!-- Section 2: Live Occupancy Rule Matrix (Synced with CoolingController & params.yaml) -->
+            <div id="ac-rules" class="glass-panel rounded-2xl p-5 border border-teal-500/20">
+                <div class="flex items-center justify-between border-b border-teal-500/15 pb-3 mb-4">
+                    <div class="flex items-center gap-3">
+                        <div class="p-2 rounded-lg bg-slate-900 border border-slate-700 text-amber-400">
+                            <i data-lucide="shield-check" class="w-5 h-5"></i>
+                        </div>
+                        <div>
+                            <h3 class="text-sm font-bold text-white uppercase tracking-wider">OCCUPANCY CONTROL RULES</h3>
+                            <p class="text-xs text-gray-400 font-sans mt-0.5">Edit AC automation thresholds live (applies immediately without restart and persists to params.yaml)</p>
+                        </div>
                     </div>
-                    <div>
-                        <h3 class="text-sm font-bold text-white uppercase tracking-wider">OCCUPANCY CONTROL RULES</h3>
-                        <p class="text-xs text-gray-400 font-sans mt-0.5">Preset rule matrix configurations</p>
-                    </div>
+                    <button onclick="saveAcRules()" class="px-4 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/50 text-amber-300 text-xs font-bold transition-all flex items-center gap-2 cursor-pointer shadow-lg shadow-amber-500/10">
+                        <i data-lucide="save" class="w-4 h-4"></i> Save & Apply Rules
+                    </button>
                 </div>
+
+                <div id="ac-rules-status" class="hidden mb-3 px-3 py-2 rounded-lg text-xs font-mono border"></div>
 
                 <div class="overflow-x-auto">
                     <table class="w-full text-left text-xs border-collapse">
                         <thead>
                             <tr class="border-b border-teal-500/20 text-gray-400">
                                 <th class="py-2.5 px-3">OCCUPANCY LEVEL</th>
-                                <th class="py-2.5 px-3">STUDENT RANGE</th>
-                                <th class="py-2.5 px-3">ACTIVE AC COUNT</th>
+                                <th class="py-2.5 px-3">MIN - MAX STUDENTS</th>
+                                <th class="py-2.5 px-3">ACTIVE ACs (0-4)</th>
                                 <th class="py-2.5 px-3">AC MODE</th>
-                                <th class="py-2.5 px-3">TARGET TEMP RANGE</th>
+                                <th class="py-2.5 px-3">TEMP MIN - MAX (°C)</th>
                                 <th class="py-2.5 px-3">FAN SPEED</th>
+                                <th class="py-2.5 px-3">LOUVER</th>
                             </tr>
                         </thead>
-                        <tbody class="divide-y divide-teal-500/10 text-gray-300">
-                            <tr class="hover:bg-white/5 transition-all">
-                                <td class="py-3 px-3 font-bold text-slate-400">EMPTY</td>
-                                <td class="py-3 px-3">0 Students</td>
-                                <td class="py-3 px-3 text-cyan-400 font-bold">1 AC ON</td>
-                                <td class="py-3 px-3"><span class="px-2 py-0.5 rounded bg-slate-800 text-slate-300 text-[10px] font-bold">BASELINE</span></td>
-                                <td class="py-3 px-3 text-emerald-400 font-bold">25.0 - 26.0 °C</td>
-                                <td class="py-3 px-3">LOW</td>
-                            </tr>
-                            <tr class="hover:bg-white/5 transition-all">
-                                <td class="py-3 px-3 font-bold text-cyan-300">LOW</td>
-                                <td class="py-3 px-3">1 - 20 Students</td>
-                                <td class="py-3 px-3 text-cyan-400 font-bold">2 ACs ON</td>
-                                <td class="py-3 px-3"><span class="px-2 py-0.5 rounded bg-cyan-950 text-cyan-300 text-[10px] font-bold">ALTERNATE</span></td>
-                                <td class="py-3 px-3 text-emerald-400 font-bold">24.0 - 25.0 °C</td>
-                                <td class="py-3 px-3">LOW</td>
-                            </tr>
-                            <tr class="hover:bg-white/5 transition-all">
-                                <td class="py-3 px-3 font-bold text-emerald-300">MEDIUM</td>
-                                <td class="py-3 px-3">21 - 60 Students</td>
-                                <td class="py-3 px-3 text-cyan-400 font-bold">4 ACs ON</td>
-                                <td class="py-3 px-3"><span class="px-2 py-0.5 rounded bg-emerald-950 text-emerald-300 text-[10px] font-bold">NORMAL</span></td>
-                                <td class="py-3 px-3 text-emerald-400 font-bold">22.0 - 23.0 °C</td>
-                                <td class="py-3 px-3">MEDIUM</td>
-                            </tr>
-                            <tr class="hover:bg-white/5 transition-all">
-                                <td class="py-3 px-3 font-bold text-amber-300">HIGH</td>
-                                <td class="py-3 px-3">61 - 110 Students</td>
-                                <td class="py-3 px-3 text-cyan-400 font-bold">4 ACs ON</td>
-                                <td class="py-3 px-3"><span class="px-2 py-0.5 rounded bg-amber-950 text-amber-300 text-[10px] font-bold">ACTIVE</span></td>
-                                <td class="py-3 px-3 text-emerald-400 font-bold">20.0 - 21.0 °C</td>
-                                <td class="py-3 px-3">HIGH</td>
-                            </tr>
-                            <tr class="hover:bg-white/5 transition-all">
-                                <td class="py-3 px-3 font-bold text-rose-300">FULL</td>
-                                <td class="py-3 px-3">111 - 150 Students</td>
-                                <td class="py-3 px-3 text-cyan-400 font-bold">4 ACs ON</td>
-                                <td class="py-3 px-3"><span class="px-2 py-0.5 rounded bg-rose-950 text-rose-300 text-[10px] font-bold">TURBO</span></td>
-                                <td class="py-3 px-3 text-emerald-400 font-bold">17.0 - 19.0 °C</td>
-                                <td class="py-3 px-3">MAX</td>
+                        <tbody id="ac-rules-tbody" class="divide-y divide-teal-500/10 text-gray-300">
+                            <tr>
+                                <td colspan="7" class="py-4 text-center text-gray-500">Loading occupancy control rules...</td>
                             </tr>
                         </tbody>
                     </table>
@@ -268,7 +239,120 @@
             }
         }
 
+        let loadedRuleKeys = [];
+
+        const LEVEL_COLORS = {
+            empty: 'text-slate-400',
+            low: 'text-cyan-300',
+            medium: 'text-emerald-300',
+            high: 'text-amber-300',
+            full: 'text-rose-300'
+        };
+
+        async function loadAcRules() {
+            try {
+                let res = await fetch('/api/get_ac_rules');
+                let data = await res.json();
+                if (!data.success || !Array.isArray(data.rules)) return;
+
+                loadedRuleKeys = data.rules.map(r => r.key);
+                const tbody = document.getElementById('ac-rules-tbody');
+                const inputCls = "bg-slate-900/90 border border-teal-500/25 focus:border-cyan-400 rounded px-2 py-1 text-xs text-white outline-none";
+
+                tbody.innerHTML = data.rules.map(rule => {
+                    const k = rule.key;
+                    const lvl = (rule.occupancy_level || k.replace('_occupancy', '')).toLowerCase();
+                    const colorCls = LEVEL_COLORS[lvl] || 'text-cyan-300';
+                    const fanOpts = ['low', 'medium', 'high', 'max'].map(f =>
+                        `<option value="${f}" ${(rule.fan_speed || '').toLowerCase() === f ? 'selected' : ''}>${f.toUpperCase()}</option>`
+                    ).join('');
+                    const modeOpts = ['baseline', 'alternate', 'normal', 'active', 'turbo'].map(m =>
+                        `<option value="${m}" ${(rule.ac_mode || '').toLowerCase() === m ? 'selected' : ''}>${m.toUpperCase()}</option>`
+                    ).join('');
+                    const louverOpts = ['down', 'swing', 'horizontal', 'all_swing_fresh_air', 'closed'].map(l =>
+                        `<option value="${l}" ${(rule.louver_position || '').toLowerCase() === l ? 'selected' : ''}>${l.toUpperCase().replace(/_/g, ' ')}</option>`
+                    ).join('');
+
+                    return `
+                        <tr class="hover:bg-white/5 transition-all">
+                            <td class="py-2.5 px-3 font-bold ${colorCls}">${lvl.toUpperCase()}</td>
+                            <td class="py-2.5 px-3">
+                                <div class="flex items-center gap-1.5">
+                                    <input type="number" min="0" id="rule-${k}-min" value="${rule.min_students}" class="${inputCls} w-16">
+                                    <span class="text-gray-500">-</span>
+                                    <input type="number" min="0" id="rule-${k}-max" value="${rule.max_students}" class="${inputCls} w-16">
+                                </div>
+                            </td>
+                            <td class="py-2.5 px-3">
+                                <input type="number" min="0" max="4" id="rule-${k}-ac" value="${rule.ac_active_count}" class="${inputCls} w-16 text-cyan-400 font-bold">
+                            </td>
+                            <td class="py-2.5 px-3">
+                                <select id="rule-${k}-mode" class="${inputCls}">${modeOpts}</select>
+                            </td>
+                            <td class="py-2.5 px-3">
+                                <div class="flex items-center gap-1.5">
+                                    <input type="number" step="0.5" min="16" max="30" id="rule-${k}-tmin" value="${rule.temp_min}" class="${inputCls} w-16 text-emerald-400">
+                                    <span class="text-gray-500">-</span>
+                                    <input type="number" step="0.5" min="16" max="30" id="rule-${k}-tmax" value="${rule.temp_max}" class="${inputCls} w-16 text-emerald-400">
+                                </div>
+                            </td>
+                            <td class="py-2.5 px-3">
+                                <select id="rule-${k}-fan" class="${inputCls}">${fanOpts}</select>
+                            </td>
+                            <td class="py-2.5 px-3">
+                                <select id="rule-${k}-louver" class="${inputCls}">${louverOpts}</select>
+                            </td>
+                        </tr>
+                    `;
+                }).join('');
+            } catch (e) {
+                console.error("AC rules fetch error:", e);
+            }
+        }
+
+        function showRulesStatus(msg, isError) {
+            const box = document.getElementById('ac-rules-status');
+            box.className = isError
+                ? "mb-3 px-3 py-2 rounded-lg text-xs font-mono border bg-rose-500/15 border-rose-500/40 text-rose-300"
+                : "mb-3 px-3 py-2 rounded-lg text-xs font-mono border bg-emerald-500/15 border-emerald-500/40 text-emerald-300";
+            box.innerText = msg;
+            box.classList.remove('hidden');
+        }
+
+        async function saveAcRules() {
+            const rulesPayload = {};
+            for (const k of loadedRuleKeys) {
+                rulesPayload[k] = {
+                    min_students: parseInt(document.getElementById(`rule-${k}-min`).value, 10),
+                    max_students: parseInt(document.getElementById(`rule-${k}-max`).value, 10),
+                    ac_active_count: parseInt(document.getElementById(`rule-${k}-ac`).value, 10),
+                    ac_mode: document.getElementById(`rule-${k}-mode`).value,
+                    temp_min: parseFloat(document.getElementById(`rule-${k}-tmin`).value),
+                    temp_max: parseFloat(document.getElementById(`rule-${k}-tmax`).value),
+                    fan_speed: document.getElementById(`rule-${k}-fan`).value,
+                    louver_position: document.getElementById(`rule-${k}-louver`).value
+                };
+            }
+
+            try {
+                let res = await fetch('/api/update_ac_rules', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ rules: rulesPayload })
+                });
+                let result = await res.json();
+                if (result.success) {
+                    showRulesStatus(result.message, false);
+                } else {
+                    showRulesStatus("Error: " + result.error, true);
+                }
+            } catch (e) {
+                showRulesStatus("Request failed: " + e, true);
+            }
+        }
+
         loadConfig();
+        loadAcRules();
     </script>
 </body>
 </html>

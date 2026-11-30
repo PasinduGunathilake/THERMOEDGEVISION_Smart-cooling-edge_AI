@@ -1,3 +1,5 @@
+import copy
+import threading
 from pathlib import Path
 from Smart_cooling_edge_AI.utils.configurations import read_yaml
 from Smart_cooling_edge_AI.logging.logger import get_logger
@@ -7,6 +9,7 @@ logger = get_logger("CoolingController")
 
 class CoolingController:
     def __init__(self):
+        self._rules_lock = threading.Lock()
         try:
             project_root = Path(__file__).resolve().parent.parent.parent
             config = read_yaml(project_root / "params.yaml")
@@ -21,6 +24,17 @@ class CoolingController:
             logger.critical(f"Failed to initialize CoolingController configuration: {str(e)}", exc_info=True)
             self.rules = {}
 
+    def get_rules(self) -> dict:
+        """Returns a thread-safe deep copy of the current AC control rules."""
+        with self._rules_lock:
+            return copy.deepcopy(self.rules)
+
+    def update_rules(self, new_rules: dict) -> None:
+        """Dynamically updates AC control rules in memory without restarting the server."""
+        with self._rules_lock:
+            self.rules = copy.deepcopy(new_rules)
+        logger.info(f"CoolingController rules dynamically updated ({len(new_rules)} tiers).")
+
 
 
     def regulate_cooling_system(self, student_count: int) -> dict:
@@ -30,19 +44,22 @@ class CoolingController:
         Returns structured data dictionaries.
         """
         try:
-            logger.info(f"Regulating cooling system for detected student count: {student_count}")
+            logger.debug(f"Regulating cooling system for detected student count: {student_count}")
+
+            with self._rules_lock:
+                rules_snapshot = copy.deepcopy(self.rules)
             
-            if not self.rules:
+            if not rules_snapshot:
                 logger.error("No cooling rules available. Returning default fallback HVAC state.")
                 return self._get_default_fallback_state()
             
             # Loop through the rules defined in YAML to match student count range
-            for rule_key, rule in self.rules.items():
+            for rule_key, rule in rules_snapshot.items():
                 min_s = rule.get("min_students", 0)
                 max_s = rule.get("max_students", float('inf'))
                 
                 if min_s <= student_count <= max_s:
-                    logger.info(f"Matched rule '{rule_key}' for student count {student_count} (Range: {min_s}-{max_s}).")
+                    logger.debug(f"Matched rule '{rule_key}' for student count {student_count} (Range: {min_s}-{max_s}).")
 
                     return {
                         "occupancy_level": rule["occupancy_level"],
@@ -57,8 +74,8 @@ class CoolingController:
                     }
             
             # Fallback if student count exceeds the highest defined range
-            highest_rule_key = list(self.rules.keys())[-1]
-            highest_rule = self.rules[highest_rule_key]
+            highest_rule_key = list(rules_snapshot.keys())[-1]
+            highest_rule = rules_snapshot[highest_rule_key]
             logger.warning(f"Student count {student_count} exceeds defined ranges. Applying highest rule '{highest_rule_key}'.")
 
             return {
@@ -66,7 +83,7 @@ class CoolingController:
                 "ac_status_text": highest_rule["ac_status_text"],
                 "ac_active_count": highest_rule["ac_active_count"],
                 "ac_mode": highest_rule["ac_mode"],
-                "max_capacity": list(self.rules.values())[-1]["max_students"],
+                "max_capacity": list(rules_snapshot.values())[-1]["max_students"],
                 "temp_min": float(highest_rule["temp_min"]),
                 "temp_max": float(highest_rule["temp_max"]),
                 "fan_speed": highest_rule["fan_speed"],
