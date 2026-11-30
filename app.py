@@ -1,32 +1,64 @@
 import os
+import io
+import csv
+import zipfile
+import base64
 import cv2
 import time
 import psutil
 import GPUtil
 import yaml
 import socket
-from flask import Flask, render_template, Response, jsonify, request
+from flask import Flask, render_template, Response, jsonify, request, send_file
+from flask_cors import CORS
 from werkzeug.utils import secure_filename
 from Smart_cooling_edge_AI.components import model_predictor
-from Smart_cooling_edge_AI.dbdata_access.data_logger import collection
+from Smart_cooling_edge_AI.dbdata_access.data_logger import (
+    collection,
+    system_log_collection,
+    log_frame_capture,
+    log_system_event,
+)
+from Smart_cooling_edge_AI.logging.logger import get_logger
 from Smart_cooling_edge_AI.pipeline.prediction_pipeline import PredictionPipeline
+from Smart_cooling_edge_AI.utils.image_utils import encode_frame_base64
+
+logger = get_logger("FlaskServer")
 
 # Server
 app = Flask(__name__)
+CORS(app)
 # App start time
 START_TIME = time.time()
 
 # Initialize PredictionPipeline (which internally handles CoolingController & YAML rules from params.yaml)
 pipeline = PredictionPipeline()
+# Start web UI in Standby Mode by default when params.yaml has webcam index 0
+if pipeline.video_source == 0:
+    pipeline.video_source = None
+
+# Record server startup event in MongoDB system_logs
+log_system_event("INFO", "FlaskServer", "startup", 33, "THERMOEDGEVISION Server initialized & ready", time.strftime("%Y-%m-%d %H:%M:%S"))
 
 def cleanup_temp_file(filepath):
     """Auto-deletes temporary uploaded video files from disk upon stream end or switch."""
     if filepath and isinstance(filepath, str) and ('temp_uploads' in filepath or 'uploads' in filepath) and os.path.exists(filepath):
         try:
             os.remove(filepath)
-            print(f"[AUTO-CLEANUP] Successfully deleted temp uploaded video file: {filepath}")
+            logger.info(f"Deleted temp uploaded video file: {filepath}")
         except Exception as e:
-            print(f"[CLEANUP WARNING] Failed to delete temp file {filepath}: {e}")
+            logger.warning(f"Failed to delete temp file {filepath}: {e}")
+
+def is_valid_video_source(source) -> bool:
+    """Validates camera indices (e.g. 0), RTSP/HTTP URLs, or existing local file paths."""
+    if source is None or source == "":
+        return False
+    if isinstance(source, int):
+        return True
+    src_str = str(source).strip()
+    if src_str.isdigit() or src_str.startswith(("rtsp://", "http://", "https://")):
+        return True
+    return os.path.exists(src_str)
 
 def gen_frames():
     cap = None
@@ -34,12 +66,8 @@ def gen_frames():
     
     try:
         while True:
-            # Check if video_source is empty or None -> Standby Mode
-            if not pipeline.video_source:
-                if cap is not None:
-                    cap.release()
-            # 0. Check if pipeline has no video source loaded
-            if not pipeline.video_source or not os.path.exists(str(pipeline.video_source)):
+            # 0. Check if pipeline has no valid video source loaded -> Standby Mode
+            if not is_valid_video_source(pipeline.video_source):
                 if cap is not None:
                     cap.release()
                     cap = None
@@ -84,6 +112,7 @@ def gen_frames():
                 time.sleep(1)
                 continue
 
+            loop_start = time.time()
             success, frame = cap.read()
             if not success:
                 # Video reached EOF -> Loop back seamlessly to frame 0
@@ -101,25 +130,39 @@ def gen_frames():
             except Exception:
                 pass
             
-            frame = cv2.resize(frame, (1280, 720))
+            # Keep full quality (cap only >1280p frames) for AI inference & snapshot capture
+            h, w = frame.shape[:2]
+            if w > 1280:
+                frame = cv2.resize(frame, (1280, int(h * (1280.0 / w))), interpolation=cv2.INTER_AREA)
+
             pipeline.process_frame(frame)
             display_frame = pipeline.get_current_display_frame()
             if display_frame is None:
-                display_frame = frame  
+                display_frame = frame
 
-            ret, buffer = cv2.imencode('.jpg', display_frame, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
+            # Downscale only the MJPEG stream output for faster browser rendering without affecting AI accuracy
+            dh, dw = display_frame.shape[:2]
+            if dw > 960:
+                stream_frame = cv2.resize(display_frame, (960, int(dh * (960.0 / dw))), interpolation=cv2.INTER_LINEAR)
+            else:
+                stream_frame = display_frame
+
+            ret, buffer = cv2.imencode('.jpg', stream_frame, [int(cv2.IMWRITE_JPEG_QUALITY), 72])
             if ret:
                 yield (b'--frame\r\n'
                        b'Content-Type: image/jpeg\r\n\r\n' + buffer.tobytes() + b'\r\n')
             
-            time.sleep(0.01)
+            # Smart 30 FPS pacing: sleep only if frame finished faster than 33ms
+            remaining = 0.033 - (time.time() - loop_start)
+            if remaining > 0.002:
+                time.sleep(remaining)
             
     except GeneratorExit:
         # Browser client navigated away or closed tab -> release OpenCV handle ONLY (do NOT delete video file from disk!)
         if cap is not None:
             cap.release()
     except Exception as e:
-        print(f"Error in gen_frames: {e}")
+        logger.error(f"Error in gen_frames: {e}", exc_info=True)
         if cap is not None:
             cap.release()
 
@@ -173,8 +216,11 @@ def upload_video():
     filepath = os.path.join(upload_dir, filename)
     file.save(filepath)
     
+    pipeline.reset_state()
     pipeline.video_source = filepath
     pipeline.current_frame_pos = 0
+    logger.info(f"Switched video stream to uploaded file: {filename}")
+    log_system_event("INFO", "FlaskServer", "upload_video", 180, f"Switched video stream to {filename}", time.strftime("%Y-%m-%d %H:%M:%S"))
     return jsonify({"success": True, "message": f"Successfully switched stream to {filename}", "filename": filename})
 
 
@@ -183,9 +229,45 @@ def stop_stream():
     old_source = getattr(pipeline, 'video_source', None)
     pipeline.video_source = None
     pipeline.current_frame_pos = 0
+    pipeline.reset_state()
     if old_source:
         cleanup_temp_file(old_source)
+    logger.info("Video stream stopped by user.")
+    log_system_event("INFO", "FlaskServer", "stop_stream", 195, "Video stream stopped and temp video deleted", time.strftime("%Y-%m-%d %H:%M:%S"))
     return jsonify({"success": True, "message": "Stream stopped and temp video deleted."})
+
+
+@app.route('/api/capture_frame', methods=['POST'])
+def capture_frame():
+    """Manually captures the current annotated frame and stores it in MongoDB Atlas."""
+    if not is_valid_video_source(getattr(pipeline, 'video_source', None)):
+        return jsonify({"success": False, "error": "No active video stream to capture."}), 400
+
+    frame = pipeline.get_current_display_frame()
+    if frame is None:
+        return jsonify({"success": False, "error": "No frame available yet. Try again in a moment."}), 400
+
+    try:
+        _, person_count = pipeline.get_latest_results()
+        hvac_data = pipeline.cooling_controller.regulate_cooling_system(person_count)
+        b64_img, ts = encode_frame_base64(frame)
+        if not b64_img:
+            return jsonify({"success": False, "error": "Failed to encode snapshot image."}), 500
+
+        saved = log_frame_capture(person_count, hvac_data, b64_img, ts)
+        if not saved:
+            return jsonify({"success": False, "error": "MongoDB is offline or failed to save snapshot."}), 500
+
+        log_system_event("INFO", "FlaskServer", "capture_frame", 218, f"Manual snapshot captured (Students: {person_count})", ts)
+        return jsonify({
+            "success": True,
+            "message": f"Snapshot saved to MongoDB Atlas (Students: {person_count})",
+            "timestamp": ts,
+            "student_count": person_count
+        })
+    except Exception as e:
+        logger.error(f"Error capturing snapshot: {e}", exc_info=True)
+        return jsonify({"success": False, "error": str(e)}), 500
 
 @app.route('/api/status')
 def api_status():
@@ -197,8 +279,8 @@ def api_status():
     seconds = uptime_seconds % 60
     uptime_str = f"{days}d {hours:02d}:{minutes:02d}:{seconds:02d}"
 
-    # Stream Active Check
-    is_stream_active = bool(getattr(pipeline, 'video_source', None))
+    # Stream Active Check (handles camera index 0 properly)
+    is_stream_active = is_valid_video_source(getattr(pipeline, 'video_source', None))
 
     if not is_stream_active:
         person_count = 0
@@ -253,9 +335,10 @@ def api_status():
                 "ac_status_text": None
             }
 
-    # Max capacity
-    capacity = 150 
-    percentage = round((person_count / capacity) * 100, 1) if capacity > 0 else 0
+    # Dynamic max capacity from active AC rules (defaults to 150)
+    current_rules = pipeline.cooling_controller.get_rules() if hasattr(pipeline, 'cooling_controller') else {}
+    capacity = max((int(r.get("max_students", 0)) for r in current_rules.values()), default=150) or 150
+    percentage = min(100.0, round((person_count / capacity) * 100, 1)) if capacity > 0 else 0
 
     # 4 AC System cards (Default fallback is 0 active ACs / OFF when no students or unitialized)
     active_count = hvac_data.get("ac_active_count", 0) if (isinstance(hvac_data, dict) and "ac_active_count" in hvac_data) else 0
@@ -284,17 +367,24 @@ def api_status():
     except Exception:
         frequency_str = "Not Measured"
 
-    gpu_name, gpu_usage_str, gpu_mem_str, gpu_temp_str = "N/A", "0.0 %", "0 / 0 GB", "N/A"
-    try:
-        gpus = GPUtil.getGPUs()
-        if gpus:
-            gpu = gpus[0]
-            gpu_name = gpu.name
-            gpu_usage_str = f"{round(gpu.load * 100, 1)} %"
-            gpu_mem_str = f"{round(gpu.memoryUsed / 1024, 1)} / {round(gpu.memoryTotal / 1024, 1)} GB"
-            gpu_temp_str = f"{gpu.temperature} °C"
-    except Exception as e:
-        print(f"GPU Fetch Error: {e}")
+    # Cache GPU stats for 5 seconds to avoid spawning nvidia-smi subprocess on every poll
+    now_ts = time.time()
+    if not hasattr(api_status, "_gpu_cache") or (now_ts - api_status._gpu_cache_ts) > 5.0:
+        gpu_name, gpu_usage_str, gpu_mem_str, gpu_temp_str = "N/A", "0.0 %", "0 / 0 GB", "N/A"
+        try:
+            gpus = GPUtil.getGPUs()
+            if gpus:
+                gpu = gpus[0]
+                gpu_name = gpu.name
+                gpu_usage_str = f"{round(gpu.load * 100, 1)} %"
+                gpu_mem_str = f"{round(gpu.memoryUsed / 1024, 1)} / {round(gpu.memoryTotal / 1024, 1)} GB"
+                gpu_temp_str = f"{gpu.temperature} °C"
+        except Exception as e:
+            logger.warning(f"GPU Fetch Error: {e}")
+        api_status._gpu_cache = (gpu_name, gpu_usage_str, gpu_mem_str, gpu_temp_str)
+        api_status._gpu_cache_ts = now_ts
+    else:
+        gpu_name, gpu_usage_str, gpu_mem_str, gpu_temp_str = api_status._gpu_cache
 
     # Real Dynamic Host IP & ONNX Model Metadata
     try:
@@ -303,22 +393,18 @@ def api_status():
     except Exception:
         host_ip = "127.0.0.1"
 
-    model_path = os.path.join("Smart_cooling_edge_AI", "components", "yolo11n.onnx")
+    model_path = str(getattr(model_predictor, 'onnx_path', os.path.join("models", "yolo11n.onnx")))
     if os.path.exists(model_path):
         model_size_mb = round(os.path.getsize(model_path) / (1024 * 1024), 1)
     else:
-        model_size_mb = 10.2
+        model_size_mb = 0.0
 
-    exec_provider = "CUDAExecutionProvider (ONNX Runtime)"
+    exec_provider = "Disabled (Model Missing)"
     try:
-        import onnxruntime as ort
-        avail_providers = ort.get_available_providers()
-        if "CUDAExecutionProvider" in avail_providers:
-            exec_provider = "CUDAExecutionProvider (ONNX Runtime)"
-        elif "CPUExecutionProvider" in avail_providers:
-            exec_provider = "CPUExecutionProvider (ONNX Runtime)"
-        elif avail_providers:
-            exec_provider = avail_providers[0]
+        if model_predictor.session is not None:
+            active_providers = model_predictor.session.get_providers()
+            if active_providers:
+                exec_provider = f"{active_providers[0]} (ONNX Runtime)"
     except Exception:
         pass
 
@@ -393,7 +479,8 @@ def analytics_logs():
                 "fan_speed": (hvac_info.get("fan_speed", "low")).upper(),
                 "louver": (hvac_info.get("louver_position", "down")).upper(),
                 "temp_range": temp_range_str,
-                "image_path": doc.get("image_path", "N/A")
+                "image_base64": doc.get("image_base64", ""),
+                "image_path": doc.get("image_path", "")
             })
 
             db_logs.append({
@@ -419,57 +506,195 @@ def analytics_logs():
             "db_logs": [{"timestamp": "N/A", "level": "ERROR", "action": "DB_CONNECTION_FAIL", "message": f"DB Fetch Error: {str(e)}"}]
         }), 500
 
+
+@app.route('/api/export_captures', methods=['GET'])
+def export_captures():
+    """Exports MongoDB captured frames (decoded JPGs) and telemetry CSV as a single ZIP archive."""
+    if collection is None:
+        return jsonify({"error": "Database is offline or not configured."}), 503
+
+    try:
+        cursor = collection.find().sort("_id", -1).limit(200)
+        zip_buffer = io.BytesIO()
+        csv_buffer = io.StringIO()
+        writer = csv.writer(csv_buffer)
+        writer.writerow([
+            "doc_id", "timestamp", "student_count", "occupancy_level",
+            "ac_active_count", "ac_mode", "temp_min", "temp_max",
+            "fan_speed", "louver_position", "image_filename"
+        ])
+
+        with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zf:
+            for idx, doc in enumerate(cursor, start=1):
+                hvac = doc.get("hvac_control", {})
+                ts = str(doc.get("timestamp", "N/A"))
+                safe_ts = ts.replace(":", "-").replace(" ", "_")
+                students = doc.get("student_count", 0)
+                img_filename = ""
+
+                b64_img = doc.get("image_base64", "")
+                if b64_img:
+                    try:
+                        img_bytes = base64.b64decode(b64_img)
+                        img_filename = f"images/capture_{idx:03d}_{safe_ts}_count_{students}.jpg"
+                        zf.writestr(img_filename, img_bytes)
+                    except Exception:
+                        img_filename = ""
+
+                writer.writerow([
+                    str(doc.get("_id", "")),
+                    ts,
+                    students,
+                    doc.get("occupancy_level", ""),
+                    hvac.get("ac_active_count", ""),
+                    hvac.get("ac_mode", ""),
+                    hvac.get("target_temp_min", ""),
+                    hvac.get("target_temp_max", ""),
+                    hvac.get("fan_speed", ""),
+                    hvac.get("louver_position", ""),
+                    img_filename
+                ])
+
+            zf.writestr("captures_telemetry.csv", csv_buffer.getvalue())
+
+        zip_buffer.seek(0)
+        return send_file(
+            zip_buffer,
+            mimetype="application/zip",
+            as_attachment=True,
+            download_name=f"smart_cooling_captures_{time.strftime('%Y%m%d_%H%M%S')}.zip"
+        )
+    except Exception as e:
+        logger.error(f"Error exporting captures: {e}", exc_info=True)
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route('/api/delete_capture/<doc_id>', methods=['DELETE'])
+def delete_capture(doc_id):
+    """Deletes a specific captured frame record from MongoDB Atlas by ObjectId."""
+    if collection is None:
+        return jsonify({"success": False, "error": "Database is offline or not configured."}), 503
+
+    try:
+        from bson.objectid import ObjectId
+        result = collection.delete_one({"_id": ObjectId(doc_id)})
+        if result.deleted_count == 1:
+            logger.info(f"Deleted captured record #{doc_id[-8:]} from MongoDB Atlas.")
+            log_system_event("INFO", "FlaskServer", "delete_capture", 574, f"Deleted capture record #{doc_id[-8:]}", time.strftime("%Y-%m-%d %H:%M:%S"))
+            return jsonify({"success": True, "message": "Capture record deleted."})
+        return jsonify({"success": False, "error": "Record not found."}), 404
+    except Exception as e:
+        logger.error(f"Error deleting capture {doc_id}: {e}", exc_info=True)
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@app.route('/api/export_system_logs', methods=['GET'])
+def export_system_logs():
+    """Exports system execution logs from MongoDB (or local fallback) as a downloadable CSV."""
+    level_filter = request.args.get("level", "ALL").upper()
+    try:
+        csv_buffer = io.StringIO()
+        writer = csv.writer(csv_buffer)
+        writer.writerow(["timestamp", "level", "module", "function", "line", "message"])
+
+        if system_log_collection is not None:
+            if level_filter == "ALL":
+                query = {}
+            elif level_filter == "ERROR":
+                query = {"level": {"$in": ["ERROR", "CRITICAL"]}}
+            else:
+                query = {"level": level_filter}
+            for doc in system_log_collection.find(query).sort("_id", -1).limit(500):
+                writer.writerow([
+                    doc.get("timestamp", ""),
+                    doc.get("level", ""),
+                    doc.get("module", ""),
+                    doc.get("function", ""),
+                    doc.get("line", ""),
+                    doc.get("message", "")
+                ])
+        else:
+            main_log = os.path.join("logs", "system_execution.log")
+            if os.path.exists(main_log):
+                with open(main_log, "r", encoding="utf-8", errors="ignore") as f:
+                    for line in f:
+                        line = line.strip()
+                        if not line:
+                            continue
+                        lvl = "ERROR" if ("ERROR" in line[:35] or "CRITICAL" in line[:35]) else ("WARNING" if "WARNING" in line[:35] else "INFO")
+                        if level_filter != "ALL" and lvl != level_filter:
+                            continue
+                        writer.writerow([line[:19], lvl, "LocalLog", "", "", line])
+
+        out = io.BytesIO(csv_buffer.getvalue().encode("utf-8"))
+        out.seek(0)
+        return send_file(
+            out,
+            mimetype="text/csv",
+            as_attachment=True,
+            download_name=f"smart_cooling_system_logs_{level_filter.lower()}_{time.strftime('%Y%m%d_%H%M%S')}.csv"
+        )
+    except Exception as e:
+        logger.error(f"Error exporting system logs: {e}", exc_info=True)
+        return jsonify({"error": str(e)}), 500
+
 @app.route('/api/system_logs', methods=['GET'])
 def api_system_logs():
+    """Fetches system execution and error logs from MongoDB system_logs collection (with local log fallback)."""
+    level_filter = request.args.get("level", "ALL").upper()
     try:
-        log_dir = os.path.join("logs")
-        raw_lines = []
-        
-        # 1. Read main static system_execution.log
-        main_log = os.path.join(log_dir, "system_execution.log")
+        if system_log_collection is not None:
+            if level_filter == "ALL":
+                query = {}
+            elif level_filter == "ERROR":
+                query = {"level": {"$in": ["ERROR", "CRITICAL"]}}
+            else:
+                query = {"level": level_filter}
+            cursor = system_log_collection.find(query).sort("_id", -1).limit(50)
+            db_system_logs = []
+            for doc in cursor:
+                db_system_logs.append({
+                    "timestamp": doc.get("timestamp", "N/A"),
+                    "level": doc.get("level", "INFO"),
+                    "module": doc.get("module", "System"),
+                    "function": doc.get("function", ""),
+                    "line": doc.get("line", 0),
+                    "message": doc.get("message", "")
+                })
+            # Return chronological order for terminal-like display
+            db_system_logs.reverse()
+            return jsonify({"source": "mongodb", "logs": db_system_logs})
+
+        # Fallback to local log file if MongoDB is offline (with level filtering)
+        main_log = os.path.join("logs", "system_execution.log")
+        fallback_logs = []
         if os.path.exists(main_log):
             with open(main_log, "r", encoding="utf-8", errors="ignore") as f:
-                raw_lines.extend([line.strip() for line in f.readlines() if line.strip()])
+                lines = [line.strip() for line in f.readlines() if line.strip()]
+            for line in lines:
+                if "| ERROR" in line or "| CRITICAL" in line or "ERROR" in line[:35] or "CRITICAL" in line[:35]:
+                    lvl = "ERROR"
+                elif "| WARNING" in line or "WARNING" in line[:35]:
+                    lvl = "WARNING"
+                else:
+                    lvl = "INFO"
 
-        # 2. Also scan for any timestamped log_*.log files in logs/ directory
-        if os.path.exists(log_dir):
-            log_files = sorted([os.path.join(log_dir, f) for f in os.listdir(log_dir) if f.endswith('.log')], key=os.path.getmtime, reverse=True)
-            for lf in log_files[:3]:
-                try:
-                    with open(lf, "r", encoding="utf-8", errors="ignore") as f:
-                        raw_lines.extend([line.strip() for line in f.readlines() if line.strip()])
-                except Exception:
-                    pass
+                if level_filter != "ALL" and lvl != level_filter:
+                    continue
 
-        # Deduplicate lines maintaining order
-        seen = set()
-        unique_lines = []
-        for line in raw_lines:
-            if line not in seen:
-                seen.add(line)
-                unique_lines.append(line)
-
-        # 3. Live runtime telemetry log entries
-        now_str = time.strftime("%Y-%m-%d %H:%M:%S")
-        try:
-            _, cnt = pipeline.get_latest_results()
-        except Exception:
-            cnt = 0
-        latency = getattr(pipeline, 'latest_latency_ms', 4.2)
-        hvac = pipeline.cooling_controller.regulate_cooling_system(cnt) if hasattr(pipeline, 'cooling_controller') else {}
-
-        runtime_logs = [
-            f"{now_str} | INFO     | ModelPredictor:run_detection - ONNX Session active [CUDAExecutionProvider / YOLOv11n]",
-            f"{now_str} | INFO     | InferenceWorker:worker_loop - Inference Latency: {latency} ms | Frame 1280x720 processed",
-            f"{now_str} | INFO     | CoolingController:regulate_cooling_system - Student count: {cnt} | Mode: {hvac.get('ac_mode', 'baseline').upper()}",
-            f"{now_str} | INFO     | DataLogger:db_system_logging - Syncing MongoDB Atlas telemetry (ACs Active: {hvac.get('ac_active_count', 1)})",
-            f"{now_str} | SUCCESS  | StreamServer:gen_frames - Yielding TurboJPEG stream buffer [80% Quality]"
-        ]
-        
-        all_logs = unique_lines + runtime_logs
-        return jsonify({"logs": all_logs[-50:]})
+                fallback_logs.append({
+                    "timestamp": line[:19] if len(line) >= 19 else "N/A",
+                    "level": lvl,
+                    "module": "LocalLog",
+                    "function": "",
+                    "line": 0,
+                    "message": line
+                })
+            fallback_logs = fallback_logs[-50:]
+        return jsonify({"source": "local_file", "logs": fallback_logs})
     except Exception as e:
-        return jsonify({"error": str(e), "logs": []})
+        logger.error(f"Error fetching system logs: {e}", exc_info=True)
+        return jsonify({"error": str(e), "logs": []}), 500
     
 
 @app.route('/api/get_model_config', methods=['GET'])
@@ -519,11 +744,96 @@ def update_model_config():
             "new_config": {"conf": new_conf, "nms": new_nms}
         })
     except Exception as e:
-        print(f"Error updating config: {e}")
+        logger.error(f"Error updating config: {e}", exc_info=True)
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@app.route('/api/get_ac_rules', methods=['GET'])
+def get_ac_rules():
+    try:
+        rules = pipeline.cooling_controller.get_rules()
+        tier_order = ["empty_occupancy", "low_occupancy", "medium_occupancy", "high_occupancy", "full_occupancy"]
+        ordered_keys = [k for k in tier_order if k in rules] + [k for k in rules if k not in tier_order]
+        ordered_rules = [{"key": k, **rules[k]} for k in ordered_keys]
+        return jsonify({"success": True, "rules": ordered_rules})
+    except Exception as e:
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@app.route('/api/update_ac_rules', methods=['POST'])
+def update_ac_rules():
+    try:
+        data = request.json or {}
+        incoming_rules = data.get("rules", {})
+        if not isinstance(incoming_rules, dict) or not incoming_rules:
+            return jsonify({"success": False, "error": "Invalid or empty rules payload"}), 400
+
+        existing_rules = pipeline.cooling_controller.get_rules()
+        updated_rules = {}
+
+        for key, vals in incoming_rules.items():
+            base = existing_rules.get(key, {})
+            min_s = int(vals.get("min_students", base.get("min_students", 0)))
+            max_s = int(vals.get("max_students", base.get("max_students", 0)))
+            ac_count = int(vals.get("ac_active_count", base.get("ac_active_count", 1)))
+            t_min = float(vals.get("temp_min", base.get("temp_min", 24.0)))
+            t_max = float(vals.get("temp_max", base.get("temp_max", 25.0)))
+            ac_mode = str(vals.get("ac_mode", base.get("ac_mode", "baseline"))).strip().lower()
+            fan_speed = str(vals.get("fan_speed", base.get("fan_speed", "low"))).strip().lower()
+            louver = str(vals.get("louver_position", base.get("louver_position", "down"))).strip().lower()
+
+            if min_s < 0 or max_s < min_s:
+                return jsonify({"success": False, "error": f"Invalid student range in '{key}' ({min_s}-{max_s})"}), 400
+            if not (0 <= ac_count <= 4):
+                return jsonify({"success": False, "error": f"Active AC count must be 0-4 in '{key}'"}), 400
+            if t_min < 16.0 or t_max > 30.0 or t_max < t_min:
+                return jsonify({"success": False, "error": f"Invalid temperature range in '{key}' ({t_min}-{t_max}°C)"}), 400
+
+            occ_level = str(vals.get("occupancy_level", base.get("occupancy_level", key.replace("_occupancy", "")))).strip().lower()
+            desc = str(vals.get("description", base.get("description", occ_level.upper()))).strip()
+            status_text = (
+                f"ALL ACs OFF ({occ_level.upper()})"
+                if ac_count == 0
+                else f"AC {ac_count} ON ({ac_mode.capitalize()})"
+            )
+
+            updated_rules[key] = {
+                "occupancy_level": occ_level,
+                "min_students": min_s,
+                "max_students": max_s,
+                "ac_active_count": ac_count,
+                "ac_mode": ac_mode,
+                "ac_status_text": status_text,
+                "temp_min": t_min,
+                "temp_max": t_max,
+                "fan_speed": fan_speed,
+                "louver_position": louver,
+                "description": desc,
+            }
+
+        # 1. Update in-memory rules immediately (zero downtime)
+        pipeline.cooling_controller.update_rules(updated_rules)
+
+        # 2. Persist to params.yaml
+        yaml_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'params.yaml')
+        with open(yaml_path, 'r', encoding='utf-8') as file:
+            config = yaml.safe_load(file) or {}
+
+        config['AC_CONTROL_RULES'] = updated_rules
+        with open(yaml_path, 'w', encoding='utf-8') as file:
+            yaml.dump(config, file, default_flow_style=False, sort_keys=False)
+
+        return jsonify({
+            "success": True,
+            "message": "Occupancy control rules updated live and saved to params.yaml!"
+        })
+    except Exception as e:
+        logger.error(f"Error updating AC rules: {e}", exc_info=True)
         return jsonify({"success": False, "error": str(e)}), 500
 
 if __name__ == '__main__':
-    app.run(host='0.0.0.0', port=5000, debug=True)
+    # Disable Werkzeug reloader to prevent double-initializing PredictionPipeline & InferenceWorker
+    app.run(host='0.0.0.0', port=5000, debug=False)
 
 
 
