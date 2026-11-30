@@ -156,3 +156,26 @@ def save_annotated_frame(frame, detected_boxes, person_count, hvac_data):
     except Exception as e:
         logger.error(f"Failed to save annotated frame: {str(e)}", exc_info=True)
         return "", datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def encode_frame_base64(frame, max_width: int = 640, jpeg_quality: int = 75):
+    """
+    Resizes an annotated frame and encodes it as a compact Base64 JPEG string
+    for direct storage in MongoDB Atlas (~40-60 KB per snapshot).
+    """
+    import base64
+    try:
+        h, w = frame.shape[:2]
+        if w > max_width:
+            scale = max_width / float(w)
+            frame = cv2.resize(frame, (max_width, int(h * scale)), interpolation=cv2.INTER_AREA)
+
+        ok, buffer = cv2.imencode('.jpg', frame, [int(cv2.IMWRITE_JPEG_QUALITY), jpeg_quality])
+        if not ok:
+            return "", datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+        b64_str = base64.b64encode(buffer).decode('utf-8')
+        return b64_str, datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    except Exception as e:
+        logger.error(f"Failed to encode frame to Base64: {str(e)}", exc_info=True)
+        return "", datetime.now().strftime("%Y-%m-%d %H:%M:%S")
