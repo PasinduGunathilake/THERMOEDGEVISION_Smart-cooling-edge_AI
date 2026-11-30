@@ -6,6 +6,7 @@ opencv-python==4.9.0.80 # Use OpenCV (Use when using deployment without Docker c
 #onnxruntime>=1.16.0 # ONNX Runtime CPU (Uncomment without gpu)
 onnxruntime_gpu==1.23.2 # ONNX Runtime with GPU (Uncomment without cpu)
 requests==2.32.0
+pyyaml
 ipykernel
 ultralytics==8.4.115
 pymongo==4.17.0
