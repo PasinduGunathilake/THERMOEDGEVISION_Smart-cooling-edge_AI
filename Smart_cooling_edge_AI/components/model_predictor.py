@@ -104,8 +104,14 @@ try:
         # Try GPU first, fall back to CPU if GPU is not supported/configured
         providers = ['CUDAExecutionProvider', 'CPUExecutionProvider']
 
+        # Reserve CPU headroom for the Flask MJPEG video streaming thread
+        sess_options = ort.SessionOptions()
+        cpu_cores = os.cpu_count() or 4
+        sess_options.intra_op_num_threads = max(1, cpu_cores // 2)
+        sess_options.inter_op_num_threads = 1
+
         logger.info(f"Initializing ONNX runtime session from: {onnx_path}")
-        session = ort.InferenceSession(onnx_path, providers= providers)
+        session = ort.InferenceSession(onnx_path, sess_options=sess_options, providers=providers)
         input_name = session.get_inputs()[0].name
         output_name = session.get_outputs()[0].name
 

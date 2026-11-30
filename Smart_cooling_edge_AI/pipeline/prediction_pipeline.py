@@ -184,6 +184,12 @@ class PredictionPipeline:
 
 
 
+    def reset_state(self) -> None:
+        """Clears cached display frame and background worker state on stream stop/switch."""
+        self._worker.clear_state()
+        with self._frame_lock:
+            self._current_display_frame = None
+
     def stop(self) -> None:
         """Cleanly stops the background worker thread."""
         logger.info("Stopping PredictionPipeline...")

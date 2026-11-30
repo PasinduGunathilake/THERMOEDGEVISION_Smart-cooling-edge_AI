@@ -1,10 +1,7 @@
 import time
 import threading
-from concurrent.futures import ThreadPoolExecutor
 from Smart_cooling_edge_AI.components.model_predictor import run_detection
 from Smart_cooling_edge_AI.components.cooling_controller import CoolingController
-from Smart_cooling_edge_AI.utils.image_utils import save_annotated_frame
-from Smart_cooling_edge_AI.dbdata_access.data_logger import db_system_logging
 from Smart_cooling_edge_AI.logging.logger import get_logger
 
 
@@ -31,7 +28,6 @@ class InferenceWorker:
     def __init__(self, cooling_controller: CoolingController, interval_seconds: int):
         self._cooling_controller  = cooling_controller
         self._interval_seconds    = interval_seconds
-        self._executor = ThreadPoolExecutor(max_workers=2)
         
 
         # Internal shared state
@@ -52,6 +48,15 @@ class InferenceWorker:
         """Called by the main thread -- updates the frame to be processed next."""
         with self._frame_lock:
             self._latest_frame = frame
+
+    def clear_state(self) -> None:
+        """Resets buffered frame and detection results when stream stops or switches."""
+        with self._frame_lock:
+            self._latest_frame = None
+        with self._result_lock:
+            self._latest_boxes = []
+            self._latest_count = 0
+            self._latest_latency_ms = 0.0
 
     def get_results(self) -> tuple:
         """Called by the main thread -- returns (boxes, count) from latest inference."""
@@ -75,8 +80,10 @@ class InferenceWorker:
         logger.info("InferenceWorker thread started.")
 
     def stop(self) -> None:
-        """Signals the worker thread to stop after its current inference cycle."""
+        """Signals the worker thread to stop."""
         self._running = False
+        if self._thread is not None and self._thread.is_alive():
+            self._thread.join(timeout=2.0)
         logger.info("InferenceWorker thread stop signal sent.")
 
 
@@ -89,10 +96,8 @@ class InferenceWorker:
           1. Grabs the latest frame pushed by the main thread.
           2. Runs YOLO ONNX inference.
           3. Updates shared detection results for the display thread.
-          4. Every interval_seconds: HVAC control, frame save, MongoDB log.
+        (Frame captures are triggered manually via the frontend Capture button.)
         """
-        last_logged_time = 0
-
         while self._running:
             # Grab latest frame safely
             with self._frame_lock:
@@ -118,19 +123,7 @@ class InferenceWorker:
                 self._latest_count = person_count
                 self._latest_latency_ms = latency_ms
 
-            # Interval: cooling control + frame save + DB log
-            current_time = time.time()
-            if current_time - last_logged_time >= self._interval_seconds or last_logged_time == 0:
-                logger.info("Interval reached. Running cooling control & data logging...")
-
-                try:
-                    hvac_data = self._cooling_controller.regulate_cooling_system(person_count)
-                    image_path, timestamp_str = save_annotated_frame(frame, detected_boxes, person_count, hvac_data)
-                    # Main AI thread runs without blocking by submitting DB logging to background executor thread pool
-                    self._executor.submit(db_system_logging, person_count, hvac_data, image_path, timestamp_str)
-                except Exception as e:
-                    logger.error(f"Error during interval processing: {str(e)}", exc_info=True)
-
-                last_logged_time = current_time
+            # Brief yield so the main Flask streaming thread is never starved of CPU/GIL
+            time.sleep(0.01)
 
         logger.info("InferenceWorker thread exited cleanly.")
