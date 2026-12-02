@@ -20,7 +20,6 @@ notebooks/hpo_experiments/HPO_Trials/optuna_trial_3/weights
 notebooks/hpo_experiments/HPO_Trials/optuna_trial_4/weights
 notebooks/mlruns/0
 mlflow.db
-models/*.onnx
 notebooks/*.pt
 logs/
 *.log
