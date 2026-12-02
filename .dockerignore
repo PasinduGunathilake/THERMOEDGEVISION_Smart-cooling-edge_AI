@@ -22,13 +22,23 @@ dist/
 temp_uploads/*
 Frame_captures/*
 logs/*
+*.log
 .env
 
-# Heavy training notebooks, runs & raw model checkpoints (Uncomment for production Docker builds to keep image light)
+# Frontend (deployed separately, e.g. Vercel)
+frontend/
+
+# Heavy training data, notebooks, runs & raw model checkpoints
+raw_data/
 notebooks/
 runs/
+mlflow.db
 *.zip
 smart_cooling_edge_ai-*/
 models/*.pt
-!models/*.onnx
+
+# Agent & tooling metadata
+.agents/
+.aider-desk/
+
 
