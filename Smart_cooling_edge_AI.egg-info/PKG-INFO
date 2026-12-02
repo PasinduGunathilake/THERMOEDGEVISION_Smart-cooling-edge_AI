@@ -10,7 +10,8 @@ Requires-Dist: flask-cors==4.0.0
 Requires-Dist: opencv-python==4.9.0.80
 Requires-Dist: numpy==1.26.4
 Requires-Dist: onnxruntime-gpu==1.23.2
-Requires-Dist: requests==2.31.0
+Requires-Dist: requests==2.32.0
+Requires-Dist: pyyaml
 Requires-Dist: ipykernel
 Requires-Dist: ultralytics==8.4.115
 Requires-Dist: pymongo==4.17.0
