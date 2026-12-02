@@ -11,6 +11,7 @@ Smart_cooling_edge_AI/components/__init__.py
 Smart_cooling_edge_AI/components/cooling_controller.py
 Smart_cooling_edge_AI/components/model_predictor.py
 Smart_cooling_edge_AI/dbdata_access/__init__.py
+Smart_cooling_edge_AI/dbdata_access/auth_store.py
 Smart_cooling_edge_AI/dbdata_access/data_logger.py
 Smart_cooling_edge_AI/logging/__init__.py
 Smart_cooling_edge_AI/logging/logger.py
