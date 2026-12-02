@@ -13,6 +13,7 @@ import {
   logoutUser,
   type AuthUser,
 } from "@/lib/api";
+import { LoadingSurface } from "@/components/loading-surface";
 
 interface AuthContextValue {
   user: AuthUser | null;
@@ -69,23 +70,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     <AuthContext.Provider
       value={{ user, isLoading, setUser, refreshAuth, logout }}
     >
-      {shouldBlockProtectedView ? (
-        <div className="min-h-screen w-full flex flex-col items-center justify-center gap-3 bg-background text-foreground">
-          <div className="size-10 rounded-xl bg-white p-1.5 shadow-sm border border-border flex items-center justify-center">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              src="/logo.png"
-              alt="THERMOEDGEVISION"
-              className="size-full object-contain"
-            />
-          </div>
-          <p className="text-xs text-muted-foreground tracking-wide">
-            Checking session...
-          </p>
-        </div>
-      ) : (
-        children
-      )}
+      {shouldBlockProtectedView ? <LoadingSurface /> : children}
     </AuthContext.Provider>
   );
 }
