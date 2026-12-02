@@ -14,6 +14,7 @@ list_of_dirnfiles = [
     # Database Access (MongoDB)
     f"{project_name}/dbdata_access/__init__.py",
     f"{project_name}/dbdata_access/data_logger.py",
+    f"{project_name}/dbdata_access/auth_store.py",
     
     # Pipeline (Main Loop)
     f"{project_name}/pipeline/__init__.py",
@@ -36,14 +37,10 @@ list_of_dirnfiles = [
     "notebooks/experiment.ipynb", # For research/ prototyping
     "notebooks/train_yolo11.ipynb", # model finetuning
     "app.py",    # Flask Backend & Dashboard Stream
-    "templates/dashboard.html", # Main Dashboard & Live Feed
-    "templates/nodes.html", # Edge Node & Hardware Telemetry
-    "templates/analytics.html", # Control & Occupancy logs Analytics
-    "templates/settings.html", # System & Model Configurations
-    "templates/loading.html", # Loading page
+    "frontend", # Next.js / react UI
     "params.yaml",  # Configuration (YAML params) management
     "requirements.txt",
-    "extract_frames.py", # extract image frames from videos and store 
+    "extract_frames.py", # extract image frames from videos and store for yolo11n Hyperparameter tuning
     "Dockerfile",
     ".dockerignore",
     ".env",
