@@ -9,15 +9,29 @@ import psutil
 import GPUtil
 import yaml
 import socket
-from flask import Flask, render_template, Response, jsonify, request, send_file
+import platform
+import secrets
+from functools import wraps
+from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
+from flask import Flask, Response, jsonify, request, send_file, g
 from flask_cors import CORS
 from werkzeug.utils import secure_filename
 from Smart_cooling_edge_AI.components import model_predictor
 from Smart_cooling_edge_AI.dbdata_access.data_logger import (
     collection,
     system_log_collection,
+    DB_NAME,
+    COLLECTION_NAME,
     log_frame_capture,
     log_system_event,
+)
+from Smart_cooling_edge_AI.dbdata_access.auth_store import (
+    authenticate_user,
+    list_users,
+    create_user,
+    update_user,
+    delete_user,
+    users_collection,
 )
 from Smart_cooling_edge_AI.logging.logger import get_logger
 from Smart_cooling_edge_AI.pipeline.prediction_pipeline import PredictionPipeline
@@ -27,9 +41,67 @@ logger = get_logger("FlaskServer")
 
 # Server
 app = Flask(__name__)
-CORS(app)
+app.config["SECRET_KEY"] = os.getenv("APP_SECRET_KEY") or secrets.token_hex(32)
+CORS(
+    app,
+    origins=[
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+        "http://localhost:5000",
+        "http://127.0.0.1:5000",
+    ],
+    supports_credentials=True,
+)
+_token_serializer = URLSafeTimedSerializer(app.config["SECRET_KEY"], salt="thermoedge-auth")
 # App start time
 START_TIME = time.time()
+
+
+def _extract_token() -> str | None:
+    auth_header = request.headers.get("Authorization", "")
+    if auth_header.startswith("Bearer "):
+        return auth_header[7:].strip()
+    if request.cookies.get("tev_token"):
+        return request.cookies.get("tev_token")
+    if request.args.get("token"):
+        return request.args.get("token")
+    return None
+
+
+def get_current_user() -> dict | None:
+    token = _extract_token()
+    if not token:
+        return None
+    try:
+        # Max age 7 days (remember me); shorter tokens still verified
+        data = _token_serializer.loads(token, max_age=7 * 86400)
+        return data
+    except (BadSignature, SignatureExpired):
+        return None
+
+
+def require_auth(fn):
+    @wraps(fn)
+    def wrapper(*args, **kwargs):
+        user = get_current_user()
+        if not user:
+            return jsonify({"success": False, "error": "Authentication required"}), 401
+        g.current_user = user
+        return fn(*args, **kwargs)
+    return wrapper
+
+
+def require_admin(fn):
+    @wraps(fn)
+    def wrapper(*args, **kwargs):
+        user = get_current_user()
+        if not user:
+            return jsonify({"success": False, "error": "Authentication required"}), 401
+        if user.get("role") != "admin":
+            return jsonify({"success": False, "error": "Administrator privileges required"}), 403
+        g.current_user = user
+        return fn(*args, **kwargs)
+    return wrapper
 
 # Initialize PredictionPipeline (which internally handles CoolingController & YAML rules from params.yaml)
 pipeline = PredictionPipeline()
@@ -168,34 +240,110 @@ def gen_frames():
 
 @app.route('/')
 def index():
-    return render_template('loading.html')
+    return jsonify({"status": "ok", "service": "THERMOEDGEVISION API"})
 
 
-@app.route('/dashboard')
-def dashboard():
-    return render_template('dashboard.html')
+@app.route('/api/auth/login', methods=['POST'])
+def auth_login():
+    data = request.json or {}
+    email = str(data.get("email", "")).strip().lower()
+    password = str(data.get("password", ""))
+    remember_me = bool(data.get("remember_me", False))
+
+    user = authenticate_user(email, password)
+    if not user:
+        logger.warning(f"Failed login attempt for email: {email}")
+        return jsonify({"success": False, "error": "Invalid email or password"}), 401
+
+    token = _token_serializer.dumps(user)
+    max_age = (7 * 86400) if remember_me else (12 * 3600)
+    logger.info(f"User signed in: {user['email']} ({user['role']})")
+    log_system_event("INFO", "FlaskServer", "auth_login", 190, f"User signed in: {user['email']} ({user['role']})", time.strftime("%Y-%m-%d %H:%M:%S"))
+
+    resp = jsonify({"success": True, "token": token, "user": user})
+    resp.set_cookie("tev_token", token, max_age=max_age, httponly=True, samesite="Lax")
+    return resp
 
 
-@app.route('/nodes')
-def nodes():
-    return render_template('nodes.html')
+@app.route('/api/auth/logout', methods=['POST'])
+def auth_logout():
+    resp = jsonify({"success": True, "message": "Logged out"})
+    resp.delete_cookie("tev_token")
+    return resp
 
 
-@app.route('/analytics')
-def analytics():
-    return render_template('analytics.html')
+@app.route('/api/auth/me', methods=['GET'])
+def auth_me():
+    user = get_current_user()
+    if not user:
+        return jsonify({"authenticated": False}), 401
+    return jsonify({"authenticated": True, "user": user})
 
 
-@app.route('/settings')
-def settings():
-    return render_template('settings.html')
+@app.route('/api/users', methods=['GET'])
+@require_admin
+def api_list_users():
+    return jsonify({
+        "success": True,
+        "db_connected": users_collection is not None,
+        "users": list_users(),
+    })
+
+
+@app.route('/api/users', methods=['POST'])
+@require_admin
+def api_create_user():
+    data = request.json or {}
+    name = str(data.get("name", ""))
+    email = str(data.get("email", ""))
+    password = str(data.get("password", ""))
+    role = str(data.get("role", "operator"))
+
+    ok, msg, new_user = create_user(name, email, password, role)
+    if not ok:
+        return jsonify({"success": False, "error": msg}), 400
+
+    logger.info(f"Admin {g.current_user['email']} created {role} account: {email}")
+    log_system_event("INFO", "FlaskServer", "api_create_user", 230, f"Created {role} account: {email}", time.strftime("%Y-%m-%d %H:%M:%S"))
+    return jsonify({"success": True, "message": msg, "user": new_user}), 201
+
+
+@app.route('/api/users/<user_id>', methods=['PUT'])
+@require_admin
+def api_update_user(user_id):
+    data = request.json or {}
+    name = str(data.get("name", ""))
+    email = str(data.get("email", ""))
+    role = str(data.get("role", "operator"))
+    password = str(data.get("password", ""))
+
+    ok, msg, updated_user = update_user(user_id, name, email, role, password)
+    if not ok:
+        return jsonify({"success": False, "error": msg}), 400
+
+    logger.info(f"Admin {g.current_user['email']} updated user {email} ({role})")
+    log_system_event("INFO", "FlaskServer", "api_update_user", 252, f"Updated user account: {email} ({role})", time.strftime("%Y-%m-%d %H:%M:%S"))
+    return jsonify({"success": True, "message": msg, "user": updated_user})
+
+
+@app.route('/api/users/<user_id>', methods=['DELETE'])
+@require_admin
+def api_delete_user(user_id):
+    ok, msg = delete_user(user_id, g.current_user.get("id", ""))
+    if not ok:
+        return jsonify({"success": False, "error": msg}), 400
+    logger.info(f"Admin {g.current_user['email']} deleted user {user_id}")
+    log_system_event("INFO", "FlaskServer", "api_delete_user", 242, f"Deleted user account {user_id}", time.strftime("%Y-%m-%d %H:%M:%S"))
+    return jsonify({"success": True, "message": msg})
 
 
 @app.route('/video_feed')
+@require_auth
 def video_feed():
     return Response(gen_frames(), mimetype='multipart/x-mixed-replace; boundary=frame')
 
 @app.route('/api/upload_video', methods=['POST'])
+@require_auth
 def upload_video():
     if 'video' not in request.files:
         return jsonify({"error": "No video file provided"}), 400
@@ -225,6 +373,7 @@ def upload_video():
 
 
 @app.route('/api/stop_stream', methods=['POST'])
+@require_auth
 def stop_stream():
     old_source = getattr(pipeline, 'video_source', None)
     pipeline.video_source = None
@@ -238,6 +387,7 @@ def stop_stream():
 
 
 @app.route('/api/capture_frame', methods=['POST'])
+@require_auth
 def capture_frame():
     """Manually captures the current annotated frame and stores it in MongoDB Atlas."""
     if not is_valid_video_source(getattr(pipeline, 'video_source', None)):
@@ -270,6 +420,7 @@ def capture_frame():
         return jsonify({"success": False, "error": str(e)}), 500
 
 @app.route('/api/status')
+@require_auth
 def api_status():
     # 1. Calculate System Uptime
     uptime_seconds = int(time.time() - START_TIME)
@@ -425,7 +576,20 @@ def api_status():
         "onnx_info": {
             "execution_provider": exec_provider,
             "model_name": f"YOLOv11n.onnx ({model_size_mb} MB)",
+            "model_file": os.path.basename(model_path),
+            "model_size_mb": model_size_mb,
             "ip_address": host_ip
+        },
+        "node_info": {
+            "hostname": hostname if 'hostname' in locals() else "NODE-01",
+            "os_info": f"{platform.system()} {platform.release()} ({platform.machine()})",
+            "memory_used_gb": memory_used_gb,
+            "memory_total_gb": memory_total_gb
+        },
+        "cloud_sync": {
+            "connected": collection is not None,
+            "db_name": DB_NAME or "Not configured",
+            "collection_name": COLLECTION_NAME or "Not configured"
         },
         "hvac": hvac_data,
         "ac_units": ac_units,
@@ -442,6 +606,7 @@ def api_status():
     return jsonify(status_data)
 
 @app.route('/api/analytics_logs', methods=['GET'])
+@require_auth
 def analytics_logs():
     """
     Get real data from mongodb and display
@@ -508,6 +673,7 @@ def analytics_logs():
 
 
 @app.route('/api/export_captures', methods=['GET'])
+@require_auth
 def export_captures():
     """Exports MongoDB captured frames (decoded JPGs) and telemetry CSV as a single ZIP archive."""
     if collection is None:
@@ -570,6 +736,7 @@ def export_captures():
 
 
 @app.route('/api/delete_capture/<doc_id>', methods=['DELETE'])
+@require_admin
 def delete_capture(doc_id):
     """Deletes a specific captured frame record from MongoDB Atlas by ObjectId."""
     if collection is None:
@@ -589,6 +756,7 @@ def delete_capture(doc_id):
 
 
 @app.route('/api/export_system_logs', methods=['GET'])
+@require_auth
 def export_system_logs():
     """Exports system execution logs from MongoDB (or local fallback) as a downloadable CSV."""
     level_filter = request.args.get("level", "ALL").upper()
@@ -639,6 +807,7 @@ def export_system_logs():
         return jsonify({"error": str(e)}), 500
 
 @app.route('/api/system_logs', methods=['GET'])
+@require_auth
 def api_system_logs():
     """Fetches system execution and error logs from MongoDB system_logs collection (with local log fallback)."""
     level_filter = request.args.get("level", "ALL").upper()
@@ -698,6 +867,7 @@ def api_system_logs():
     
 
 @app.route('/api/get_model_config', methods=['GET'])
+@require_auth
 def get_model_config():
     try:
         conf = getattr(model_predictor, 'CONFIDENCE_THRESHOLD', 0.10)
@@ -710,6 +880,7 @@ def get_model_config():
         return jsonify({"error": str(e)}), 500
 
 @app.route('/api/update_model_config', methods=['POST'])
+@require_admin
 def update_model_config():
     try:
         data = request.json
@@ -749,6 +920,7 @@ def update_model_config():
 
 
 @app.route('/api/get_ac_rules', methods=['GET'])
+@require_auth
 def get_ac_rules():
     try:
         rules = pipeline.cooling_controller.get_rules()
@@ -761,6 +933,7 @@ def get_ac_rules():
 
 
 @app.route('/api/update_ac_rules', methods=['POST'])
+@require_admin
 def update_ac_rules():
     try:
         data = request.json or {}
