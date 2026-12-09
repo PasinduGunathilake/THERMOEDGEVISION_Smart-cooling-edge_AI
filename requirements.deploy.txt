@@ -10,6 +10,7 @@ numpy==1.26.4
 opencv-python-headless==4.9.0.80
 onnxruntime>=1.16.0
 pyyaml
+requests==2.32.0
 pymongo==4.17.0
 dnspython
 certifi

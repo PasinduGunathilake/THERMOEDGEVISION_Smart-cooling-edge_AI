@@ -1,7 +1,9 @@
 import os
+import sys
 import re
 import io
 import csv
+import requests
 import zipfile
 import base64
 import cv2
@@ -381,6 +383,98 @@ def upload_video():
     return jsonify({"success": True, "message": f"Successfully switched stream to {filename}", "filename": filename})
 
 
+@app.route('/api/set_video_url', methods=['POST'])
+@require_auth
+def set_video_url():
+    """Loads a video stream from a direct HTTP(S) video link or RTSP stream URL."""
+    data = request.get_json(silent=True) or {}
+    url = (data.get("url") or "").strip()
+    if not url:
+        return jsonify({"success": False, "error": "Please provide a video URL"}), 400
+    if not url.lower().startswith(("http://", "https://", "rtsp://")):
+        return jsonify({"success": False, "error": "URL must start with http://, https://, or rtsp://"}), 400
+
+    # Cleanup previous temp video if any
+    old_source = getattr(pipeline, 'video_source', None)
+    if old_source and ('temp_uploads' in str(old_source) or 'uploads' in str(old_source)):
+        cleanup_temp_file(old_source)
+
+    # Direct RTSP live stream
+    if url.lower().startswith("rtsp://"):
+        pipeline.reset_state()
+        pipeline.video_source = url
+        pipeline.current_frame_pos = 0
+        logger.info(f"Switched video stream to RTSP URL: {url}")
+        log_system_event("INFO", "FlaskServer", "set_video_url", 395, f"Switched video stream to RTSP URL", time.strftime("%Y-%m-%d %H:%M:%S"))
+        return jsonify({"success": True, "message": "Connected to RTSP stream", "source": url})
+
+    # HTTP/HTTPS direct video file: download server-to-server into temp_uploads for smooth looping
+    upload_dir = app.config.get('UPLOAD_FOLDER', 'temp_uploads')
+    os.makedirs(upload_dir, exist_ok=True)
+
+    url_path = url.split("?")[0].rstrip("/")
+    raw_name = os.path.basename(url_path) or f"url_stream_{int(time.time())}.mp4"
+    if not os.path.splitext(raw_name)[1]:
+        raw_name += ".mp4"
+    filename = secure_filename(f"url_{int(time.time())}_{raw_name}")
+    filepath = os.path.join(upload_dir, filename)
+
+    max_bytes = 150 * 1024 * 1024  # 150 MB safety cap
+    downloaded = 0
+    try:
+        with requests.get(
+            url,
+            stream=True,
+            timeout=60,
+            allow_redirects=True,
+            headers={"User-Agent": "THERMOEDGEVISION/1.0"},
+        ) as resp:
+            if resp.status_code >= 400:
+                return jsonify({"success": False, "error": f"Failed to fetch video URL (HTTP {resp.status_code})"}), 400
+
+            content_type = (resp.headers.get("Content-Type") or "").lower()
+            if "text/html" in content_type:
+                return jsonify({"success": False, "error": "URL returned a webpage instead of a direct video file (.mp4)"}), 400
+
+            with open(filepath, "wb") as f:
+                for chunk in resp.iter_content(chunk_size=1024 * 256):
+                    if not chunk:
+                        continue
+                    downloaded += len(chunk)
+                    if downloaded > max_bytes:
+                        f.close()
+                        cleanup_temp_file(filepath)
+                        return jsonify({"success": False, "error": "Remote video exceeds 150 MB limit"}), 400
+                    f.write(chunk)
+
+        # Verify OpenCV can actually decode the downloaded file
+        test_cap = cv2.VideoCapture(filepath)
+        can_open = test_cap.isOpened()
+        test_cap.release()
+        if not can_open or downloaded == 0:
+            cleanup_temp_file(filepath)
+            return jsonify({"success": False, "error": "Downloaded file is not a valid readable video. Use a direct .mp4 link."}), 400
+
+        pipeline.reset_state()
+        pipeline.video_source = filepath
+        pipeline.current_frame_pos = 0
+        logger.info(f"Switched video stream to remote URL ({downloaded / (1024*1024):.1f} MB): {filename}")
+        log_system_event("INFO", "FlaskServer", "set_video_url", 440, f"Switched video stream from URL ({filename})", time.strftime("%Y-%m-%d %H:%M:%S"))
+        return jsonify({
+            "success": True,
+            "message": f"Stream loaded from URL ({downloaded / (1024*1024):.1f} MB)",
+            "filename": filename,
+        })
+    except requests.RequestException as e:
+        cleanup_temp_file(filepath)
+        logger.error(f"Error downloading video URL: {e}")
+        return jsonify({"success": False, "error": f"Could not download video from URL: {str(e)}"}), 400
+    except Exception as e:
+        cleanup_temp_file(filepath)
+        logger.error(f"Unexpected error in set_video_url: {e}", exc_info=True)
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
 @app.route('/api/stop_stream', methods=['POST'])
 @require_auth
 def stop_stream():
@@ -427,6 +521,32 @@ def capture_frame():
     except Exception as e:
         logger.error(f"Error capturing snapshot: {e}", exc_info=True)
         return jsonify({"success": False, "error": str(e)}), 500
+
+def _get_memory_stats_gb() -> tuple[float, float]:
+    """Returns (used_gb, total_gb), honoring Linux container cgroup limits when present."""
+    host_mem = psutil.virtual_memory()
+    if sys.platform.startswith("linux"):
+        cgroup_pairs = [
+            ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory.current"),
+            ("/sys/fs/cgroup/memory/memory.limit_in_bytes", "/sys/fs/cgroup/memory/memory.usage_in_bytes"),
+        ]
+        for limit_path, usage_path in cgroup_pairs:
+            try:
+                if os.path.exists(limit_path) and os.path.exists(usage_path):
+                    raw_limit = open(limit_path, "r", encoding="utf-8").read().strip()
+                    if raw_limit == "max":
+                        continue
+                    limit_bytes = int(raw_limit)
+                    if 0 < limit_bytes < host_mem.total:
+                        used_bytes = int(open(usage_path, "r", encoding="utf-8").read().strip())
+                        total_gb = limit_bytes / (1024 ** 3)
+                        used_gb = used_bytes / (1024 ** 3)
+                        decimals = 2 if total_gb < 1.0 else 1
+                        return round(used_gb, decimals), round(total_gb, decimals)
+            except Exception:
+                continue
+    return round(host_mem.used / (1024 ** 3), 1), round(host_mem.total / (1024 ** 3), 1)
+
 
 @app.route('/api/status')
 @require_auth
@@ -516,9 +636,7 @@ def api_status():
         })
 
     # Hardware Telemetry (CPU & GPU)
-    mem = psutil.virtual_memory()
-    memory_used_gb = round(mem.used / (1024 ** 3), 1)
-    memory_total_gb = round(mem.total / (1024 ** 3), 1)
+    memory_used_gb, memory_total_gb = _get_memory_stats_gb()
     cpu_usage_percent = f"{psutil.cpu_percent(interval=None)}%"
 
     try:
