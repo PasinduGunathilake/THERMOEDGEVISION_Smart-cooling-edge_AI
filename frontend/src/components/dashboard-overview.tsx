@@ -10,6 +10,8 @@ import {
   Fan,
   Link2,
   Play,
+  Copy,
+  Check,
 } from "lucide-react";
 import { AppShell } from "@/components/app-shell";
 import { useAuth } from "@/components/auth-provider";
@@ -47,6 +49,29 @@ import { cn } from "@/lib/utils";
 
 const COOLING_MODES = ["baseline", "alternate", "normal", "active", "turbo"] as const;
 
+const DEMO_VIDEO_LINKS = [
+  {
+    label: "Demo Clip 1",
+    subtitle: "09:30",
+    url: "https://github.com/PasinduGunathilake/THERMOEDGEVISION_Smart-cooling-edge_AI/releases/download/demo_clips/v2_clip_02_at_09m30s.mp4",
+  },
+  {
+    label: "Demo Clip 2",
+    subtitle: "19:00",
+    url: "https://github.com/PasinduGunathilake/THERMOEDGEVISION_Smart-cooling-edge_AI/releases/download/demo_clips/v2_clip_03_at_19m00s.mp4",
+  },
+  {
+    label: "Demo Clip 3",
+    subtitle: "28:30",
+    url: "https://github.com/PasinduGunathilake/THERMOEDGEVISION_Smart-cooling-edge_AI/releases/download/demo_clips/v2_clip_04_at_28m30s.mp4",
+  },
+  {
+    label: "Demo Clip 4",
+    subtitle: "34:58",
+    url: "https://github.com/PasinduGunathilake/THERMOEDGEVISION_Smart-cooling-edge_AI/releases/download/demo_clips/v2_clip_05_at_34m58s.mp4",
+  },
+] as const;
+
 export function DashboardOverview() {
   const router = useRouter();
   const { user } = useAuth();
@@ -59,6 +84,7 @@ export function DashboardOverview() {
   const [isStreamDialogOpen, setIsStreamDialogOpen] = useState<boolean>(false);
   const [streamMode, setStreamMode] = useState<"url" | "upload">("url");
   const [videoUrl, setVideoUrl] = useState<string>("");
+  const [copiedUrl, setCopiedUrl] = useState<string | null>(null);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [modalError, setModalError] = useState<string | null>(null);
   const [isStartingStream, setIsStartingStream] = useState<boolean>(false);
@@ -94,7 +120,20 @@ export function DashboardOverview() {
 
   function handleOpenStreamDialog() {
     setModalError(null);
+    setCopiedUrl(null);
     setIsStreamDialogOpen(true);
+  }
+
+  async function handleCopyDemoLink(url: string) {
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedUrl(url);
+      setTimeout(() => {
+        setCopiedUrl((prev) => (prev === url ? null : prev));
+      }, 1500);
+    } catch {
+      setVideoUrl(url);
+    }
   }
 
   function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
@@ -694,8 +733,63 @@ export function DashboardOverview() {
                 disabled={isStartingStream}
               />
               <p className="text-[11px] text-muted-foreground">
-                Paste a direct .mp4 link (e.g., GitHub Releases / Cloudinary) or an RTSP camera stream URL.
+                Paste a direct demo Link or an RTSP camera stream URL for system demostration.
               </p>
+
+              {/* Quick Sample Demo Links */}
+              <div className="flex flex-col gap-1.5 pt-1">
+                <span className="text-[11px] font-medium text-muted-foreground">
+                  Sample demo clips (click to paste or copy):
+                </span>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {DEMO_VIDEO_LINKS.map((clip) => {
+                    const isSelected = videoUrl.trim() === clip.url;
+                    const isCopied = copiedUrl === clip.url;
+                    return (
+                      <div
+                        key={clip.url}
+                        className={cn(
+                          "flex items-center justify-between gap-1 rounded-md border px-2 py-1.5 text-xs transition-colors",
+                          isSelected
+                            ? "border-primary bg-primary/10 text-foreground"
+                            : "border-border bg-muted/30 hover:bg-muted/60 text-foreground"
+                        )}
+                      >
+                        <button
+                          type="button"
+                          disabled={isStartingStream}
+                          onClick={() => {
+                            setVideoUrl(clip.url);
+                            if (modalError) setModalError(null);
+                          }}
+                          className="flex flex-col items-start text-left min-w-0 flex-1 cursor-pointer"
+                          title="Click to paste link into input"
+                        >
+                          <span className="font-medium truncate w-full leading-tight">
+                            {clip.label}
+                          </span>
+                          <span className="text-[10px] text-muted-foreground leading-tight">
+                            Classroom · {clip.subtitle}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleCopyDemoLink(clip.url)}
+                          className="p-1 rounded hover:bg-background text-muted-foreground hover:text-foreground shrink-0 cursor-pointer"
+                          title={isCopied ? "Copied!" : "Copy link"}
+                          aria-label={`Copy ${clip.label} link`}
+                        >
+                          {isCopied ? (
+                            <Check className="size-3.5 text-emerald-600" />
+                          ) : (
+                            <Copy className="size-3.5" />
+                          )}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
             </div>
           ) : (
             <div className="flex flex-col gap-2 pt-1">
