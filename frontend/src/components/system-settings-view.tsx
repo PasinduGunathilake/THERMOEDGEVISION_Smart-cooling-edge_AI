@@ -413,7 +413,7 @@ export function SystemSettingsView() {
           </CardContent>
         </Card>
 
-        {/* Section 2: Occupancy Control Rules */}
+        {/* Section 2: Occupancy Based Control Rules */}
         <Card
           id="ac-rules"
           size="sm"
@@ -422,7 +422,7 @@ export function SystemSettingsView() {
           <CardHeader className="shrink-0">
             <div className="flex flex-col gap-0.5">
               <CardTitle className="text-sm font-bold">
-                Occupancy control rules
+                Occupancy based control rules
               </CardTitle>
               <CardDescription className="text-xs">
                 Changes apply immediately without restart and persist to

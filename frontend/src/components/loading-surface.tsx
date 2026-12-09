@@ -64,7 +64,7 @@ export function LoadingSurface({
 
       {/* Bottom Footer */}
       <p className="relative z-10 text-[11px] text-cyan-100/50 tracking-wide">
-        THERMOEDGEVISION · Cooling management workspace
+        THERMOEDGEVISION · Occupancy based Intelligent Air Condition management workspace
       </p>
     </div>
   );

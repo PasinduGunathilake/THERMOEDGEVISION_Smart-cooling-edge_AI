@@ -13,6 +13,7 @@ import {
   Monitor,
   Layers,
   Sparkles,
+  Server,
 } from "lucide-react";
 import { AppShell } from "@/components/app-shell";
 import { Badge } from "@/components/ui/badge";
@@ -43,7 +44,6 @@ import { Separator } from "@/components/ui/separator";
 interface ArchNodeSpec {
   id: string;
   title: string;
-  description: string;
   content: string;
   footer: string;
   handles: { source: boolean; target: boolean };
@@ -53,77 +53,70 @@ interface ArchNodeSpec {
 const ARCH_NODES: ArchNodeSpec[] = [
   {
     id: "input",
-    title: "Video Ingestion",
-    description: "app.py · gen_frames()",
-    content: "Reads uploaded MP4 / RTSP / camera frames; caps >1280px for AI.",
-    footer: "Output: Raw BGR frame",
+    title: "1. Video Ingestion",
+    content: "Reads uploaded MP4, direct Video URL, RTSP, or camera frames; caps >1280px for AI.",
+    footer: "Raw BGR frames",
     handles: { source: true, target: false },
     icon: Video,
   },
   {
     id: "pipeline",
-    title: "PredictionPipeline",
-    description: "prediction_pipeline.py",
-    content: "Decouples non-blocking MJPEG display (960px @ 30 FPS) via _frame_lock.",
-    footer: "Draws boxes · Syncs UI",
+    title: "2. PredictionPipeline",
+    content: "Decouples adaptive MJPEG display & box overlay from background AI via thread locks.",
+    footer: "Non-blocking frame loop",
     handles: { source: true, target: true },
     icon: Layers,
   },
   {
-    id: "preprocess",
-    title: "CLAHE & Letterbox",
-    description: "utils/image_utils.py",
-    content: "LAB-space CLAHE brightening when brightness < 80 + 640×640 padding.",
-    footer: "Output: Float32 CHW tensor",
-    handles: { source: true, target: true },
-    icon: Sparkles,
-  },
-  {
-    id: "inference",
-    title: "InferenceWorker & ONNX",
-    description: "inference_thread.py · model_predictor.py",
-    content: "Daemon worker running yolo11n.onnx (10.1 MB) + vectorized NumPy NMS.",
-    footer: "CUDA / CPU fallback · 8,400 anchors",
+    id: "vision",
+    title: "3. CLAHE & ONNX Worker",
+    content: "LAB CLAHE (brightness < 80), 640×640 letterbox, yolo11n.onnx (10.1 MB) & OpenCV NMS.",
+    footer: "CUDA / CPU · Daemon thread",
     handles: { source: true, target: true },
     icon: Cpu,
   },
   {
-    id: "cooling",
-    title: "CoolingController",
-    description: "cooling_controller.py",
-    content: "Thread-safe rule engine (_rules_lock) mapping count to 5 occupancy tiers.",
-    footer: "0–4 ACs · 17–26°C · params.yaml",
-    handles: { source: true, target: true },
-    icon: Sliders,
-  },
-  {
     id: "mongodb",
-    title: "MongoDB Atlas Sync",
-    description: "data_logger.py · logger.py",
-    content: "Stores manual compressed Base64 captures & async WARNING/ERROR system_logs.",
-    footer: "TLS/SSL · Dual collections",
+    title: "MongoDB Atlas",
+    content: "Stores RBAC users, manual Base64 frame captures, & async WARNING/ERROR system logs.",
+    footer: "TLS/SSL · 3 collections",
     handles: { source: true, target: true },
     icon: Database,
   },
   {
+    id: "cooling",
+    title: "4. CoolingController",
+    content: "Thread-safe 5-tier HVAC rule engine loaded from params.yaml (0–150+ students).",
+    footer: "Occupancy-based control rules",
+    handles: { source: true, target: true },
+    icon: Sliders,
+  },
+  {
+    id: "api",
+    title: "5. Flask API & RBAC",
+    content: "Signed-token REST & MJPEG gateway, stream controls, & live CPU/RAM/GPU telemetry.",
+    footer: "Auth guards · Gunicorn/Flask",
+    handles: { source: true, target: true },
+    icon: Server,
+  },
+  {
     id: "frontend",
-    title: "Next.js 16 & shadcn/ui",
-    description: "frontend/ · Port 3000",
-    content: "Overview stream, Edge hardware, Analytics (ZIP/CSV), & live System settings.",
-    footer: "REST + Direct MJPEG",
+    title: "6. Next.js 16 Dashboard",
+    content: "Stream modal, Overview, Edge hardware, Analytics (ZIP/CSV), Settings & Users.",
+    footer: "Token REST + MJPEG stream",
     handles: { source: false, target: true },
     icon: Monitor,
   },
 ];
 
 const INITIAL_POSITIONS: Record<string, CanvasPosition> = {
-  input: { x: 0, y: 0 },
-  pipeline: { x: 260, y: 0 },
-  preprocess: { x: 520, y: 0 },
-  inference: { x: 780, y: 0 },
-  cooling: { x: 260, y: 195 },
-  mongodb: { x: 520, y: 195 },
-  frontend: { x: 780, y: 195 },
+  input: { x: 0, y: 105 },
+  pipeline: { x: 265, y: 105 },
+  vision: { x: 530, y: 0 },
+  mongodb: { x: 530, y: 210 },
+  cooling: { x: 795, y: 0 },
+  api: { x: 795, y: 210 },
+  frontend: { x: 1060, y: 105 },
 };
 
 const ARCH_EDGES: {
@@ -133,14 +126,12 @@ const ARCH_EDGES: {
   type: CanvasEdgeType;
 }[] = [
   { id: "in-pipe", source: "input", target: "pipeline", type: "animated" },
-  { id: "pipe-prep", source: "pipeline", target: "preprocess", type: "animated" },
-  { id: "prep-inf", source: "preprocess", target: "inference", type: "animated" },
-  { id: "inf-cool", source: "inference", target: "cooling", type: "animated" },
-  { id: "cool-ui", source: "cooling", target: "frontend", type: "animated" },
-  { id: "pipe-ui", source: "pipeline", target: "frontend", type: "default" },
+  { id: "pipe-vision", source: "pipeline", target: "vision", type: "animated" },
   { id: "pipe-db", source: "pipeline", target: "mongodb", type: "temporary" },
-  { id: "cool-db", source: "cooling", target: "mongodb", type: "temporary" },
-  { id: "db-ui", source: "mongodb", target: "frontend", type: "animated" },
+  { id: "vision-cool", source: "vision", target: "cooling", type: "animated" },
+  { id: "db-api", source: "mongodb", target: "api", type: "animated" },
+  { id: "cool-ui", source: "cooling", target: "frontend", type: "animated" },
+  { id: "api-ui", source: "api", target: "frontend", type: "animated" },
 ];
 
 const TECH_GROUPS = [
@@ -186,15 +177,7 @@ export function AboutView() {
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
-            <Badge
-              variant="secondary"
-              className="bg-secondary text-secondary-foreground"
-            >
-              YOLOv11n ONNX · 83.71% mAP@50
-            </Badge>
-            <Badge variant="outline">MIT License</Badge>
-          </div>
+          
         </div>
 
         {/* Interactive System Architecture Canvas */}
@@ -249,9 +232,6 @@ export function AboutView() {
                         <Icon className="size-3.5 text-primary shrink-0" />
                         <span>{node.title}</span>
                       </CanvasNodeTitle>
-                      <CanvasNodeDescription className="font-mono text-[10px]">
-                        {node.description}
-                      </CanvasNodeDescription>
                     </CanvasNodeHeader>
                     <CanvasNodeContent>
                       <p className="text-[11px] text-foreground leading-snug">
@@ -353,23 +333,14 @@ export function AboutView() {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-baseline gap-2">
                   <span className="text-xs font-bold text-foreground">
-                    Pasindu Gunathilake
+                    Developed by: Pasindu Gunathilake
                   </span>
                   <span className="text-[11px] text-muted-foreground">
-                    BSc. CS Undergraduate · University of Jaffna, Sri Lanka
+                    BSc. Computer Science · University of Jaffna, Sri Lanka
                   </span>
                 </div>
 
                 <div className="flex items-center gap-3 text-xs">
-                  <a
-                    href="https://github.com/PasinduGunathilake/Smart-cooling-edge_AI"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1 text-primary hover:underline font-medium"
-                  >
-                    <FolderGit2 className="size-3.5" />
-                    GitHub
-                  </a>
                   <a
                     href="https://pasindugunathilake.github.io/Portfolio-PG"
                     target="_blank"
