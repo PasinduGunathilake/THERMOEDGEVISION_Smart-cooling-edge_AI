@@ -224,19 +224,24 @@ def gen_frames():
                 display_frame = frame
 
             # Downscale only the MJPEG stream output for faster browser rendering without affecting AI accuracy
+            is_render = bool(os.getenv("RENDER"))
+            max_stream_w = 720 if is_render else 960
+            jpeg_quality = 60 if is_render else 72
+            target_frame_dt = 0.10 if is_render else 0.033  # ~10 FPS on Render to keep boxes synced, 30 FPS locally
+
             dh, dw = display_frame.shape[:2]
-            if dw > 960:
-                stream_frame = cv2.resize(display_frame, (960, int(dh * (960.0 / dw))), interpolation=cv2.INTER_LINEAR)
+            if dw > max_stream_w:
+                stream_frame = cv2.resize(display_frame, (max_stream_w, int(dh * (max_stream_w / dw))), interpolation=cv2.INTER_LINEAR)
             else:
                 stream_frame = display_frame
 
-            ret, buffer = cv2.imencode('.jpg', stream_frame, [int(cv2.IMWRITE_JPEG_QUALITY), 72])
+            ret, buffer = cv2.imencode('.jpg', stream_frame, [int(cv2.IMWRITE_JPEG_QUALITY), jpeg_quality])
             if ret:
                 yield (b'--frame\r\n'
                        b'Content-Type: image/jpeg\r\n\r\n' + buffer.tobytes() + b'\r\n')
             
-            # Smart 30 FPS pacing: sleep only if frame finished faster than 33ms
-            remaining = 0.033 - (time.time() - loop_start)
+            # Smart FPS pacing: sleep only if frame finished faster than target interval
+            remaining = target_frame_dt - (time.time() - loop_start)
             if remaining > 0.002:
                 time.sleep(remaining)
             

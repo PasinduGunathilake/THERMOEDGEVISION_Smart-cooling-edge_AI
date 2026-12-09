@@ -106,8 +106,20 @@ try:
 
         # Reserve CPU headroom for the Flask MJPEG video streaming thread
         sess_options = ort.SessionOptions()
-        cpu_cores = os.cpu_count() or 4
-        sess_options.intra_op_num_threads = max(1, cpu_cores // 2)
+        sess_options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        sess_options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+
+        # On shared cloud containers (e.g. Render 0.1 vCPU), os.cpu_count() reports the
+        # host's core count (8-16+), causing severe OpenMP thread thrashing if >1 thread is used.
+        is_cloud_container = bool(os.getenv("RENDER") or os.getenv("K_SERVICE"))
+        env_threads = os.getenv("ONNX_INTRA_OP_THREADS")
+        if env_threads and env_threads.isdigit():
+            sess_options.intra_op_num_threads = max(1, int(env_threads))
+        elif is_cloud_container:
+            sess_options.intra_op_num_threads = 1
+        else:
+            cpu_cores = os.cpu_count() or 4
+            sess_options.intra_op_num_threads = max(1, cpu_cores // 2)
         sess_options.inter_op_num_threads = 1
 
         logger.info(f"Initializing ONNX runtime session from: {onnx_path}")

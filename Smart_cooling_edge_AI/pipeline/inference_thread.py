@@ -123,7 +123,11 @@ class InferenceWorker:
                 self._latest_count = person_count
                 self._latest_latency_ms = latency_ms
 
-            # Brief yield so the main Flask streaming thread is never starved of CPU/GIL
-            time.sleep(0.01)
+            # Adaptive yield: keep near-continuous box updates on both local GPU and cloud CPU
+            # while still giving the MJPEG streaming thread breathing room.
+            if latency_ms > 250:
+                time.sleep(0.05)
+            else:
+                time.sleep(0.01)
 
         logger.info("InferenceWorker thread exited cleanly.")
