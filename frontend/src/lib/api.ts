@@ -240,6 +240,15 @@ export async function uploadVideoStream(file: File): Promise<ActionResponse> {
   return res.json();
 }
 
+export async function setVideoStreamUrl(url: string): Promise<ActionResponse> {
+  const res = await apiFetch("/api/set_video_url", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ url }),
+  });
+  return res.json();
+}
+
 export async function stopVideoStream(): Promise<ActionResponse> {
   const res = await apiFetch("/api/stop_stream", {
     method: "POST",

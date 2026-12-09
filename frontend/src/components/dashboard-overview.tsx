@@ -8,6 +8,8 @@ import {
   Camera,
   VideoOff,
   Fan,
+  Link2,
+  Play,
 } from "lucide-react";
 import { AppShell } from "@/components/app-shell";
 import { useAuth } from "@/components/auth-provider";
@@ -22,11 +24,21 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
 import { Progress } from "@/components/ui/progress";
 import {
   captureFrameSnapshot,
   fetchSystemStatus,
   getVideoFeedUrl,
+  setVideoStreamUrl,
   stopVideoStream,
   uploadVideoStream,
   type SystemStatusResponse,
@@ -44,7 +56,12 @@ export function DashboardOverview() {
   const [status, setStatus] = useState<SystemStatusResponse | null>(null);
   const [isOnline, setIsOnline] = useState<boolean>(true);
   const [streamNonce, setStreamNonce] = useState<number>(0);
-  const [isUploading, setIsUploading] = useState<boolean>(false);
+  const [isStreamDialogOpen, setIsStreamDialogOpen] = useState<boolean>(false);
+  const [streamMode, setStreamMode] = useState<"url" | "upload">("url");
+  const [videoUrl, setVideoUrl] = useState<string>("");
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [modalError, setModalError] = useState<string | null>(null);
+  const [isStartingStream, setIsStartingStream] = useState<boolean>(false);
   const [isStopping, setIsStopping] = useState<boolean>(false);
   const [isCapturing, setIsCapturing] = useState<boolean>(false);
   const [actionMessage, setActionMessage] = useState<{
@@ -75,25 +92,68 @@ export function DashboardOverview() {
     return () => clearInterval(id);
   }, [loadStatus]);
 
-  async function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  function handleOpenStreamDialog() {
+    setModalError(null);
+    setIsStreamDialogOpen(true);
+  }
 
-    setIsUploading(true);
+  function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0] ?? null;
+    setSelectedFile(file);
+    setModalError(null);
+  }
+
+  async function handleConfirmStream() {
+    setModalError(null);
+
+    if (streamMode === "url") {
+      const trimmed = videoUrl.trim();
+      if (!trimmed) {
+        setModalError("Please paste a video link (http://, https://, or rtsp://).");
+        return;
+      }
+      setIsStartingStream(true);
+      try {
+        const res = await setVideoStreamUrl(trimmed);
+        if (res.success) {
+          setStreamNonce((n) => n + 1);
+          setIsStreamDialogOpen(false);
+          setVideoUrl("");
+          showNotice(res.message || "Stream started from URL");
+          await loadStatus();
+        } else {
+          setModalError(res.error || "Failed to load video from URL.");
+        }
+      } catch {
+        setModalError("Failed to reach Flask backend.");
+      } finally {
+        setIsStartingStream(false);
+      }
+      return;
+    }
+
+    if (!selectedFile) {
+      setModalError("Please choose a video file to upload.");
+      return;
+    }
+
+    setIsStartingStream(true);
     try {
-      const res = await uploadVideoStream(file);
+      const res = await uploadVideoStream(selectedFile);
       if (res.success) {
         setStreamNonce((n) => n + 1);
-        showNotice(res.message || `Stream switched to ${file.name}`);
+        setIsStreamDialogOpen(false);
+        setSelectedFile(null);
+        if (fileInputRef.current) fileInputRef.current.value = "";
+        showNotice(res.message || `Stream switched to ${selectedFile.name}`);
         await loadStatus();
       } else {
-        showNotice(res.error || "Video upload failed", true);
+        setModalError(res.error || "Video upload failed.");
       }
     } catch {
-      showNotice("Failed to reach Flask backend for upload", true);
+      setModalError("Failed to reach Flask backend for upload.");
     } finally {
-      setIsUploading(false);
-      e.target.value = "";
+      setIsStartingStream(false);
     }
   }
 
@@ -180,21 +240,13 @@ export function DashboardOverview() {
               </Badge>
             )}
 
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="video/*"
-              className="hidden"
-              onChange={handleFileChange}
-            />
-
             <Button
               size="sm"
-              onClick={() => fileInputRef.current?.click()}
-              disabled={isUploading}
+              onClick={handleOpenStreamDialog}
+              disabled={isStartingStream}
             >
-              <Upload data-icon="inline-start" />
-              {isUploading ? "Uploading..." : "Upload stream"}
+              <Play data-icon="inline-start" />
+              {isStartingStream ? "Starting..." : "Stream"}
             </Button>
 
             <Button
@@ -567,6 +619,142 @@ export function DashboardOverview() {
           </Card>
         </div>
       </div>
+
+      {/* Stream Source Dialog (URL Link or Video Upload) */}
+      <Dialog
+        open={isStreamDialogOpen}
+        onOpenChange={(open) => {
+          if (!isStartingStream) {
+            setIsStreamDialogOpen(open);
+            if (!open) setModalError(null);
+          }
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader className="items-center text-center">
+            <DialogTitle className="text-xl font-bold">
+              Start Video Stream
+            </DialogTitle>
+            <DialogDescription className="text-xs leading-relaxed pt-1">
+              Choose a video source to start real-time occupancy detection.
+            </DialogDescription>
+          </DialogHeader>
+
+          {/* 2-Option Selector */}
+          <div className="grid grid-cols-2 gap-2 p-1 rounded-lg bg-muted">
+            <button
+              type="button"
+              onClick={() => {
+                setStreamMode("url");
+                setModalError(null);
+              }}
+              className={cn(
+                "flex items-center justify-center gap-1.5 rounded-md py-2 text-xs font-semibold transition-all cursor-pointer",
+                streamMode === "url"
+                  ? "bg-background text-foreground shadow-xs"
+                  : "text-muted-foreground hover:text-foreground"
+              )}
+            >
+              <Link2 className="size-3.5" />
+              Video Link
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setStreamMode("upload");
+                setModalError(null);
+              }}
+              className={cn(
+                "flex items-center justify-center gap-1.5 rounded-md py-2 text-xs font-semibold transition-all cursor-pointer",
+                streamMode === "upload"
+                  ? "bg-background text-foreground shadow-xs"
+                  : "text-muted-foreground hover:text-foreground"
+              )}
+            >
+              <Upload className="size-3.5" />
+              Upload Video
+            </button>
+          </div>
+
+          {streamMode === "url" ? (
+            <div className="flex flex-col gap-2 pt-1">
+              <Input
+                type="url"
+                placeholder="https://.../demo_clip.mp4 or rtsp://..."
+                value={videoUrl}
+                onChange={(e) => {
+                  setVideoUrl(e.target.value);
+                  if (modalError) setModalError(null);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !isStartingStream) {
+                    handleConfirmStream();
+                  }
+                }}
+                disabled={isStartingStream}
+              />
+              <p className="text-[11px] text-muted-foreground">
+                Paste a direct .mp4 link (e.g., GitHub Releases / Cloudinary) or an RTSP camera stream URL.
+              </p>
+            </div>
+          ) : (
+            <div className="flex flex-col gap-2 pt-1">
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="video/*"
+                className="hidden"
+                onChange={handleFileChange}
+              />
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={isStartingStream}
+                className="flex flex-col items-center justify-center gap-1.5 rounded-lg border-2 border-dashed border-border bg-muted/30 px-4 py-5 text-center transition-colors hover:border-primary/60 hover:bg-muted/60 cursor-pointer"
+              >
+                <Upload className="size-5 text-primary" />
+                <span className="text-xs font-medium text-foreground">
+                  {selectedFile ? selectedFile.name : "Click to select a video file"}
+                </span>
+                <span className="text-[11px] text-muted-foreground">
+                  {selectedFile
+                    ? `${(selectedFile.size / (1024 * 1024)).toFixed(2)} MB`
+                    : "MP4, AVI, MKV, MOV supported"}
+                </span>
+              </button>
+            </div>
+          )}
+
+          {modalError && (
+            <p className="text-xs font-medium text-destructive text-center">
+              {modalError}
+            </p>
+          )}
+
+          <DialogFooter className="sm:justify-center gap-3 pt-2 bg-transparent border-t-0">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={isStartingStream}
+              onClick={() => {
+                setIsStreamDialogOpen(false);
+                setModalError(null);
+              }}
+              className="min-w-24"
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              disabled={isStartingStream}
+              onClick={handleConfirmStream}
+              className="min-w-24"
+            >
+              {isStartingStream ? "Loading..." : "OK"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </AppShell>
   );
 }
