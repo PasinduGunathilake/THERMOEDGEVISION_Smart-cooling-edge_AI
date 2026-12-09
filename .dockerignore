@@ -28,14 +28,17 @@ logs/*
 # Frontend (deployed separately, e.g. Vercel)
 frontend/
 
-# Heavy training data, notebooks, runs & raw model checkpoints
+# Heavy training data, notebooks, runs, docs & raw model checkpoints
 raw_data/
 notebooks/
 runs/
+documents/
+resources/
 mlflow.db
 *.zip
 smart_cooling_edge_ai-*/
 models/*.pt
+models/model.onnx
 
 # Agent & tooling metadata
 .agents/

@@ -1,0 +1,18 @@
+# Lightweight CPU-only runtime dependencies for cloud deployment (Render / Cloud Run / Docker)
+# Excludes heavy training & GPU-only packages (ultralytics, torch, mlflow, optuna, onnxruntime_gpu)
+
+flask==3.0.2
+flask_cors==4.0.0
+gunicorn==22.0.0
+werkzeug
+itsdangerous
+numpy==1.26.4
+opencv-python-headless==4.9.0.80
+onnxruntime>=1.16.0
+pyyaml
+pymongo==4.17.0
+dnspython
+certifi
+python-dotenv
+psutil
+GPUtil==1.4.0

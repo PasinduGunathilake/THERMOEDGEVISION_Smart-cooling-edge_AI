@@ -1,4 +1,5 @@
 import os
+import re
 import io
 import csv
 import zipfile
@@ -42,6 +43,12 @@ logger = get_logger("FlaskServer")
 # Server
 app = Flask(__name__)
 app.config["SECRET_KEY"] = os.getenv("APP_SECRET_KEY") or secrets.token_hex(32)
+# for Demo deploy - Vercel (Frontend) + Local Backend + Cloudflare Tunnel
+_extra_origins = [
+    origin.strip()
+    for origin in os.getenv("CORS_ORIGINS", "").split(",")
+    if origin.strip()
+]
 CORS(
     app,
     origins=[
@@ -49,6 +56,8 @@ CORS(
         "http://127.0.0.1:3000",
         "http://localhost:5000",
         "http://127.0.0.1:5000",
+        re.compile(r"^https://.*\.vercel\.app$"),
+        *_extra_origins,
     ],
     supports_credentials=True,
 )
@@ -1006,7 +1015,7 @@ def update_ac_rules():
 
 if __name__ == '__main__':
     # Disable Werkzeug reloader to prevent double-initializing PredictionPipeline & InferenceWorker
-    app.run(host='0.0.0.0', port=5000, debug=False)
+    app.run(host='0.0.0.0', port=int(os.getenv("PORT", 5000)), debug=False)
 
 
 
